@@ -587,6 +587,7 @@ describe('the Mcp-Name routing header', () => {
   const MISSING = 'sep-3415-mcp-name-missing-rejected';
   const MISMATCH = 'sep-3415-mcp-name-mismatch-rejected';
   const LIST_EXEMPT = 'sep-3415-mcp-name-list-exempt';
+  const METHOD_MISMATCH = 'sep-3415-mcp-method-mismatch-rejected';
 
   /** Ids whose status differs between two runs. */
   const flipped = (
@@ -594,10 +595,49 @@ describe('the Mcp-Name routing header', () => {
     b: Map<string, { status: string }>
   ) => [...a.keys()].filter((id) => a.get(id)?.status !== b.get(id)?.status);
 
-  test('a server that validates the header passes both poll rows', async () => {
+  test('a server that validates the headers passes all three poll rows', async () => {
     const ok = await checksFor(poll(), CONFORMANT);
     expect(ok.get(MISSING)?.status).toBe('SUCCESS');
     expect(ok.get(MISMATCH)?.status).toBe('SUCCESS');
+    expect(ok.get(METHOD_MISMATCH)?.status).toBe('SUCCESS');
+  });
+
+  test('ignoring Mcp-Method fails only the method row', async () => {
+    const ok = await checksFor(poll(), CONFORMANT);
+    const broken = await checksFor(poll(), {
+      ...CONFORMANT,
+      mcpMethod: 'ignore'
+    });
+    expect(flipped(ok, broken)).toEqual([METHOD_MISMATCH]);
+    expect(broken.get(METHOD_MISMATCH)?.errorMessage).toContain(
+      'Mcp-Method: events/list'
+    );
+  });
+
+  test('a non-Latin-1 event name is still graded, not crashed on', async () => {
+    // Luca's café case on conformance PR 521: the mismatch probe used to set
+    // the raw name and fetch threw a ByteError before reaching the server.
+    const opts: EventsFixtureOptions = {
+      ...CONFORMANT,
+      descriptors: [descriptor({ name: 'café' })]
+    };
+    const ok = await checksFor(poll(), opts);
+    expect(ok.get(MISSING)?.status).toBe('SUCCESS');
+    expect(ok.get(MISMATCH)?.status).toBe('SUCCESS');
+    expect(ok.get(METHOD_MISMATCH)?.status).toBe('SUCCESS');
+  });
+
+  test('a probe that cannot reach the server fails its rows, and the others still report', async () => {
+    const ctx = testContext('http://127.0.0.1:9/unreachable', '2026-07-28');
+    const checks = await mcpNameChecks(ctx, [
+      { method: 'events/poll', params: { name: 'x' } }
+    ]);
+    expect(checks.map((c) => [c.id, c.status])).toEqual([
+      [MISSING, 'FAILURE'],
+      [MISMATCH, 'FAILURE'],
+      [METHOD_MISMATCH, 'FAILURE']
+    ]);
+    expect(checks[0].errorMessage).toContain('no answer');
   });
 
   test('accepting a poll with no Mcp-Name fails only the missing row', async () => {
@@ -638,7 +678,8 @@ describe('the Mcp-Name routing header', () => {
     ]);
     expect(checks.map((c) => [c.id, c.status])).toEqual([
       [MISSING, 'SKIPPED'],
-      [MISMATCH, 'SKIPPED']
+      [MISMATCH, 'SKIPPED'],
+      [METHOD_MISMATCH, 'SKIPPED']
     ]);
     expect((await mcpNameListExemptCheck(ctx)).status).toBe('SKIPPED');
   });

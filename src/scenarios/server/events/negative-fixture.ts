@@ -423,6 +423,22 @@ function mcpNameRefusal(
     : 'Mcp-Name header does not match params.name';
 }
 
+/**
+ * Why a request's `Mcp-Method` header is refused, or undefined to accept it.
+ * A header that names another method than the body is a mismatch.
+ */
+function mcpMethodRefusal(
+  mode: EventsFixtureOptions['mcpMethod'],
+  method: string,
+  raw: string | string[] | undefined
+): string | undefined {
+  if (mode === 'ignore') return undefined;
+  const header = Array.isArray(raw) ? raw[0] : raw;
+  return header !== undefined && header !== method
+    ? 'Mcp-Method header does not match the JSON-RPC method'
+    : undefined;
+}
+
 export interface EventsFixtureOptions {
   /**
    * Methods that "crash" when called with empty `arguments` on a served type: the fixture
@@ -485,6 +501,11 @@ export interface EventsFixtureOptions {
    * `events/list` without one.
    */
   mcpName?: 'ignore' | 'acceptMissing' | 'requireOnList';
+  /**
+   * How the fixture treats the `Mcp-Method` header. Omit it to refuse a
+   * header that names another method than the body; `ignore` accepts any.
+   */
+  mcpMethod?: 'ignore';
   /**
    * What the fixture POSTs to the callback. Omit it and the fixture subscribes
    * without ever delivering, which is what a server with no webhook delivery
@@ -616,12 +637,9 @@ export async function startEventsFixture(
     const id = body.id;
     const params = (body.params ?? {}) as Record<string, unknown>;
 
-    const refusal = mcpNameRefusal(
-      opts.mcpName,
-      method,
-      params,
-      req.headers['mcp-name']
-    );
+    const refusal =
+      mcpMethodRefusal(opts.mcpMethod, method, req.headers['mcp-method']) ??
+      mcpNameRefusal(opts.mcpName, method, params, req.headers['mcp-name']);
     if (refusal) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(

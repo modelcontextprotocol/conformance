@@ -183,6 +183,7 @@ export class EventsPollScenario implements ClientScenario {
 - \`sep-3415-cursor-*\` — opaqueness, \`null\` means start-from-now, absent means \`null\`, consistency, and advancement during quiet periods
 - \`sep-3415-max-age-ms-*\` / \`sep-3415-truncated-*\` — bounding replay and signalling a gap
 - \`sep-3415-mcp-name-missing-rejected\` / \`sep-3415-mcp-name-mismatch-rejected\` — a poll whose \`Mcp-Name\` header is missing or names another event is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
+- \`sep-3415-mcp-method-mismatch-rejected\` — a poll whose \`Mcp-Method\` header names another method is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
 
 **Discovery is dynamic**: a server that neither declares the capability nor implements \`events/list\` SKIPs everything; no poll-capable event type reports the poll checks as untestable. Checks that need a delivered event (the \`EventOccurrence\` shape) are untestable against a quiet server rather than passing vacuously.`;
 

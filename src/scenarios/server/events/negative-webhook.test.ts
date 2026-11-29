@@ -25,7 +25,7 @@ import {
  * success.
  */
 
-const ALL_ROWS = 30;
+const ALL_ROWS = 31;
 
 // The durability rows poll for a restart and for a GC drop; the defaults are
 // sized for a real server and would make this file crawl.
@@ -43,6 +43,7 @@ const GRADEABLE = [
   'sep-3415-result-type-complete',
   'sep-3415-mcp-name-missing-rejected',
   'sep-3415-mcp-name-mismatch-rejected',
+  'sep-3415-mcp-method-mismatch-rejected',
   'sep-3415-subscribe-webhook-only',
   'sep-3415-subscribe-secret-required',
   'sep-3415-subscribe-secret-format',

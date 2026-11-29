@@ -229,6 +229,7 @@ export class EventsPushScenario implements ClientScenario {
 - \`sep-3415-stream-exempt-from-concurrency-cap\` — concurrent streams stay open together
 - \`sep-3415-stream-cancel-stops-delivery\` / \`sep-3415-stream-final-result-*\` — cancellation and the empty final result
 - \`sep-3415-mcp-name-missing-rejected\` / \`sep-3415-mcp-name-mismatch-rejected\` — an \`events/stream\` whose \`Mcp-Name\` header is missing or names another event is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
+- \`sep-3415-mcp-method-mismatch-rejected\` — an \`events/stream\` whose \`Mcp-Method\` header names another method is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
 
 **This scenario needs \`--timeout 60000\`.** It watches an idle stream for ${WATCH_MS / 1000}s, because a server may heartbeat as slowly as every 30s and still be conformant. Override the window with \`EVENTS_PUSH_WATCH_MS\`.
 

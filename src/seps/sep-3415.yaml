@@ -90,8 +90,11 @@
 #   excluded receiver row scoping `eventId` dedup to the subscription.
 #   No row quoted the removed JWKS or egress text.
 #
-# coverage: 133 declared checks plus 40 excluded rows, and every declared
-#   check is emitted by a scenario. On 2026-11-08
+# coverage: 134 declared checks plus 40 excluded rows, and every declared
+#   check is emitted by a scenario. On 2026-11-30
+#   sep-3415-mcp-method-mismatch-rejected was added after the conformance
+#   PR 521 review: a named events/* request whose Mcp-Method names another
+#   method is rejected like an Mcp-Name mismatch. On 2026-11-08
 #   sep-3415-delivery-webhook-id-per-message was added, and the receiver's
 #   per-subscription eventId dedup was listed as excluded. On 2026-10-20 the three sep-3415-mcp-name-*
 #   rows were added, and sep-3415-subscribe-auth-required and
@@ -929,6 +932,9 @@ requirements:
     url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#streamable-http-routing-headers
   - check: sep-3415-mcp-name-list-exempt
     text: '`events/list` has no `params.name` and carries no `Mcp-Name` header.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#streamable-http-routing-headers
+  - check: sep-3415-mcp-method-mismatch-rejected
+    text: 'The `Mcp-Method` header is set to the JSON-RPC method name, as for every request.'
     url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#streamable-http-routing-headers
 
   # ==========================================================================
