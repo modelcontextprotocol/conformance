@@ -60,7 +60,8 @@ let nextRequestId = 1;
 /**
  * The `Mcp-Name` source field per SEP-2243: `params.name` for tools/call and
  * prompts/get, `params.uri` for resources/read, `params.taskId` for the
- * SEP-2663 tasks methods (`tasks/get`, `tasks/update`, `tasks/cancel`).
+ * SEP-2663 tasks methods (`tasks/get`, `tasks/update`, `tasks/cancel`), and
+ * `params.name` for the SEP-3415 events methods other than `events/list`.
  * Absent otherwise.
  */
 export function mcpNameForRequest(
@@ -80,7 +81,39 @@ export function mcpNameForRequest(
   ) {
     return typeof params?.taskId === 'string' ? params.taskId : undefined;
   }
+  if (EVENTS_NAMED_METHODS.has(method)) {
+    return typeof params?.name === 'string'
+      ? encodeMcpHeaderValue(params.name)
+      : undefined;
+  }
   return undefined;
+}
+
+/**
+ * The SEP-3415 methods that carry `Mcp-Name: <params.name>` (its "Streamable
+ * HTTP: Routing Headers" section). `events/list` has no `params.name` and is
+ * not one of them.
+ */
+const EVENTS_NAMED_METHODS = new Set([
+  'events/poll',
+  'events/stream',
+  'events/subscribe',
+  'events/unsubscribe'
+]);
+
+/**
+ * SEP-2243's header encoding: a value travels as `=?base64?{utf8}?=` when it
+ * is not plain printable ASCII, has leading or trailing whitespace, or
+ * already matches the sentinel (starts with `=?base64?` and ends with `?=`).
+ * The last case stops a receiver decoding a literal that only looks encoded.
+ */
+export function encodeMcpHeaderValue(value: string): string {
+  const looksEncoded = value.startsWith('=?base64?') && value.endsWith('?=');
+  const plain =
+    /^[\x20-\x7e]*$/.test(value) && value.trim() === value && !looksEncoded;
+  return plain
+    ? value
+    : `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=`;
 }
 
 /**
