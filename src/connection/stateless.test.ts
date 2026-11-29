@@ -6,6 +6,7 @@ import http from 'http';
 import { describe, test, expect } from 'vitest';
 import {
   buildStandardHeaders,
+  encodeMcpHeaderValue,
   withRequestMeta,
   sendStatelessRequest,
   connectStateless,
@@ -55,6 +56,19 @@ describe('buildStandardHeaders', () => {
     expect(
       buildStandardHeaders('events/poll', { name: 'café' })['Mcp-Name']
     ).toBe(`=?base64?${Buffer.from('café').toString('base64')}?=`);
+  });
+
+  test('wraps a plain value that matches the sentinel pattern (SEP-2243)', () => {
+    // SEP-2243 § Value Encoding: "=?base64?literal?=" must not reach the
+    // server as-is, or it decodes as a sentinel.
+    expect(encodeMcpHeaderValue('=?base64?literal?=')).toBe(
+      '=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?='
+    );
+    // Prefix without the suffix is not the sentinel, so it stays literal.
+    expect(encodeMcpHeaderValue('=?base64?literal')).toBe('=?base64?literal');
+    expect(
+      buildStandardHeaders('events/poll', { name: '=?base64?x?=' })['Mcp-Name']
+    ).toBe(`=?base64?${Buffer.from('=?base64?x?=').toString('base64')}?=`);
   });
 
   test('overrides replace defaults case-insensitively', () => {

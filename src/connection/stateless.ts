@@ -102,11 +102,15 @@ const EVENTS_NAMED_METHODS = new Set([
 ]);
 
 /**
- * SEP-2243's header encoding: a value that is not plain printable ASCII, or
- * that has leading or trailing whitespace, travels as `=?base64?{utf8}?=`.
+ * SEP-2243's header encoding: a value travels as `=?base64?{utf8}?=` when it
+ * is not plain printable ASCII, has leading or trailing whitespace, or
+ * already matches the sentinel (starts with `=?base64?` and ends with `?=`).
+ * The last case stops a receiver decoding a literal that only looks encoded.
  */
 export function encodeMcpHeaderValue(value: string): string {
-  const plain = /^[\x20-\x7e]*$/.test(value) && value.trim() === value;
+  const looksEncoded = value.startsWith('=?base64?') && value.endsWith('?=');
+  const plain =
+    /^[\x20-\x7e]*$/.test(value) && value.trim() === value && !looksEncoded;
   return plain
     ? value
     : `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=`;
