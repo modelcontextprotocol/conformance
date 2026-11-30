@@ -6,6 +6,7 @@ import http from 'http';
 import { describe, test, expect } from 'vitest';
 import {
   buildStandardHeaders,
+  encodeMcpHeaderValue,
   withRequestMeta,
   sendStatelessRequest,
   connectStateless,
@@ -35,6 +36,39 @@ describe('buildStandardHeaders', () => {
         'Mcp-Name'
       ]
     ).toBe('file:///a.txt');
+  });
+
+  test('sets Mcp-Name from params.name on events/* except events/list (SEP-3415)', () => {
+    for (const method of [
+      'events/poll',
+      'events/stream',
+      'events/subscribe',
+      'events/unsubscribe'
+    ]) {
+      expect(buildStandardHeaders(method, { name: 'tick' })['Mcp-Name']).toBe(
+        'tick'
+      );
+    }
+    expect(buildStandardHeaders('events/list', {})['Mcp-Name']).toBeUndefined();
+  });
+
+  test('wraps a non-ASCII event name in the SEP-2243 Base64 sentinel', () => {
+    expect(
+      buildStandardHeaders('events/poll', { name: 'café' })['Mcp-Name']
+    ).toBe(`=?base64?${Buffer.from('café').toString('base64')}?=`);
+  });
+
+  test('wraps a plain value that matches the sentinel pattern (SEP-2243)', () => {
+    // SEP-2243 § Value Encoding: "=?base64?literal?=" must not reach the
+    // server as-is, or it decodes as a sentinel.
+    expect(encodeMcpHeaderValue('=?base64?literal?=')).toBe(
+      '=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?='
+    );
+    // Prefix without the suffix is not the sentinel, so it stays literal.
+    expect(encodeMcpHeaderValue('=?base64?literal')).toBe('=?base64?literal');
+    expect(
+      buildStandardHeaders('events/poll', { name: '=?base64?x?=' })['Mcp-Name']
+    ).toBe(`=?base64?${Buffer.from('=?base64?x?=').toString('base64')}?=`);
   });
 
   test('overrides replace defaults case-insensitively', () => {
