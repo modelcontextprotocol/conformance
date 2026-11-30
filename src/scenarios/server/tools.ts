@@ -735,6 +735,44 @@ Implement tool \`test_tool_with_logging\` with no arguments.
   }
 }
 
+const TOOLS_CALL_ERROR_TOOL_NAME = 'test_error_handling';
+const TOOLS_CALL_ERROR_MAX_LIST_PAGES = 50;
+const TOOLS_CALL_ERROR_SPEC_REFS = [
+  {
+    id: 'MCP-Error-Handling',
+    url: 'https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle'
+  }
+];
+
+async function serverAdvertisesTool(
+  conn: Awaited<ReturnType<RunContext['connect']>>,
+  toolName: string
+): Promise<boolean> {
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+
+  for (let page = 0; page < TOOLS_CALL_ERROR_MAX_LIST_PAGES; page++) {
+    const listResult = await conn.request<ListToolsResult>(
+      'tools/list',
+      cursor !== undefined ? { cursor } : undefined
+    );
+    if (
+      Array.isArray(listResult?.tools) &&
+      listResult.tools.some((tool) => tool?.name === toolName)
+    ) {
+      return true;
+    }
+    const nextCursor = listResult?.nextCursor;
+    if (!nextCursor || seenCursors.has(nextCursor)) {
+      return false;
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+
+  return false;
+}
+
 export class ToolsCallErrorScenario implements ClientScenario {
   name = 'tools-call-error';
   readonly source = { introducedIn: '2025-06-18' } as const;
@@ -762,19 +800,46 @@ Implement tool \`test_error_handling\` with no arguments.
 
   async run(ctx: RunContext): Promise<ConformanceCheck[]> {
     const checks: ConformanceCheck[] = [];
+    let conn: Awaited<ReturnType<RunContext['connect']>> | undefined;
 
     try {
-      const conn = await ctx.connect();
+      conn = await ctx.connect();
+
+      // Verify the server actually advertises the fixture tool before calling it;
+      // otherwise an SDK's "tool not found" CallToolResult (which also sets
+      // isError: true with text content) produces a false positive (#604).
+      const hasFixtureTool = await serverAdvertisesTool(
+        conn,
+        TOOLS_CALL_ERROR_TOOL_NAME
+      );
+      if (!hasFixtureTool) {
+        checks.push(
+          untestableCheck(
+            'tools-call-error',
+            'ToolsCallError',
+            'Tool returns error correctly',
+            `server does not advertise the required '${TOOLS_CALL_ERROR_TOOL_NAME}' fixture tool`,
+            TOOLS_CALL_ERROR_SPEC_REFS,
+            'FAILURE'
+          )
+        );
+        return checks;
+      }
 
       const result: any = await conn.request<CallToolResult>('tools/call', {
-        name: 'test_error_handling',
+        name: TOOLS_CALL_ERROR_TOOL_NAME,
         arguments: {}
       });
 
-      // Check if result has isError flag
-      const hasIsError = result.isError === true;
-      const hasContent = result.content && result.content.length > 0;
-      const hasErrorMessage = hasContent && result.content[0].text;
+      // Check if result has isError flag and non-empty text error message
+      const hasIsError = result?.isError === true;
+      const content = Array.isArray(result?.content) ? result.content : [];
+      const hasErrorMessage = content.some(
+        (item: any) =>
+          item?.type === 'text' &&
+          typeof item.text === 'string' &&
+          item.text.trim().length > 0
+      );
 
       checks.push({
         id: 'tools-call-error',
@@ -787,18 +852,11 @@ Implement tool \`test_error_handling\` with no arguments.
           : !hasErrorMessage
             ? 'Error result missing error message'
             : undefined,
-        specReferences: [
-          {
-            id: 'MCP-Error-Handling',
-            url: 'https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle'
-          }
-        ],
+        specReferences: TOOLS_CALL_ERROR_SPEC_REFS,
         details: {
           result
         }
       });
-
-      await conn.close();
     } catch (error) {
       checks.push({
         id: 'tools-call-error',
@@ -807,13 +865,10 @@ Implement tool \`test_error_handling\` with no arguments.
         status: 'FAILURE',
         timestamp: new Date().toISOString(),
         errorMessage: `Failed: ${error instanceof Error ? error.message : String(error)}`,
-        specReferences: [
-          {
-            id: 'MCP-Error-Handling',
-            url: 'https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle'
-          }
-        ]
+        specReferences: TOOLS_CALL_ERROR_SPEC_REFS
       });
+    } finally {
+      await conn?.close();
     }
 
     return checks;

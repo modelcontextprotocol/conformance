@@ -1,8 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   buildToolsListDeterministicOrderCheck,
   buildToolsNameFormatCheck,
   toolNameFormatCheckApplies,
+  ToolsCallErrorScenario,
   ToolsListScenario,
   validateToolNameFormat
 } from './tools.js';
@@ -332,5 +333,161 @@ describe('buildToolsListDeterministicOrderCheck', () => {
       names('a', 'b')
     ]);
     expect(check.source).toEqual({ introducedIn: '2026-07-28' });
+  });
+});
+
+describe('ToolsCallErrorScenario', () => {
+  function mockContext(
+    requestImpl: (method: string, params?: unknown) => Promise<unknown>
+  ): {
+    ctx: RunContext;
+    close: ReturnType<typeof vi.fn>;
+    request: ReturnType<typeof vi.fn>;
+  } {
+    const close = vi.fn().mockResolvedValue(undefined);
+    const request = vi.fn(requestImpl);
+    const connection: Connection = {
+      notifications: [],
+      request: request as unknown as Connection['request'],
+      discover: async () => ({}),
+      close
+    };
+
+    return {
+      ctx: {
+        serverUrl: 'http://example.test/mcp',
+        specVersion: '2025-11-25',
+        connect: async () => connection
+      },
+      close,
+      request
+    };
+  }
+
+  it('fails as untestable when the server does not advertise test_error_handling (#604)', async () => {
+    const { ctx, close, request } = mockContext(async (method) => {
+      if (method === 'tools/list') {
+        return { tools: [{ name: 'get_forecast' }] };
+      }
+      // Even if a server would answer tools/call with an SDK "tool not found"
+      // CallToolResult (isError: true + text), the scenario must not accept it.
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: 'MCP error -32602: Tool test_error_handling not found'
+          }
+        ]
+      };
+    });
+
+    const checks = await new ToolsCallErrorScenario().run(ctx);
+
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatchObject({
+      id: 'tools-call-error',
+      status: 'FAILURE',
+      details: { untestable: true }
+    });
+    expect(checks[0]?.errorMessage).toMatch(/^Not testable: /);
+    expect(checks[0]?.errorMessage).toContain('test_error_handling');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith('tools/list', undefined);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('finds test_error_handling across paginated tools/list and succeeds on isError: true with text', async () => {
+    const { ctx, close, request } = mockContext(async (method, params) => {
+      if (method === 'tools/list') {
+        const cursor = (params as { cursor?: string } | undefined)?.cursor;
+        if (!cursor) {
+          return { tools: [{ name: 'other_tool' }], nextCursor: 'page-2' };
+        }
+        return { tools: [{ name: 'test_error_handling' }] };
+      }
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: 'Intentional fixture failure'
+          }
+        ]
+      };
+    });
+
+    const checks = await new ToolsCallErrorScenario().run(ctx);
+
+    expect(checks).toHaveLength(1);
+    expect(checks[0]?.id).toBe('tools-call-error');
+    expect(checks[0]?.status).toBe('SUCCESS');
+    expect(request).toHaveBeenCalledWith('tools/list', undefined);
+    expect(request).toHaveBeenCalledWith('tools/list', { cursor: 'page-2' });
+    expect(request).toHaveBeenCalledWith('tools/call', {
+      name: 'test_error_handling',
+      arguments: {}
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails when test_error_handling is advertised but returns isError: false', async () => {
+    const { ctx, close } = mockContext(async (method) => {
+      if (method === 'tools/list') {
+        return { tools: [{ name: 'test_error_handling' }] };
+      }
+      return {
+        isError: false,
+        content: [{ type: 'text', text: 'not an error' }]
+      };
+    });
+
+    const checks = await new ToolsCallErrorScenario().run(ctx);
+
+    expect(checks[0]).toMatchObject({
+      id: 'tools-call-error',
+      status: 'FAILURE',
+      errorMessage: 'Tool did not return isError: true'
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails when test_error_handling returns isError: true with empty or whitespace text', async () => {
+    const { ctx, close } = mockContext(async (method) => {
+      if (method === 'tools/list') {
+        return { tools: [{ name: 'test_error_handling' }] };
+      }
+      return {
+        isError: true,
+        content: [{ type: 'text', text: '   ' }]
+      };
+    });
+
+    const checks = await new ToolsCallErrorScenario().run(ctx);
+
+    expect(checks[0]).toMatchObject({
+      id: 'tools-call-error',
+      status: 'FAILURE',
+      errorMessage: 'Error result missing error message'
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the connection when tools/call throws', async () => {
+    const { ctx, close } = mockContext(async (method) => {
+      if (method === 'tools/list') {
+        return { tools: [{ name: 'test_error_handling' }] };
+      }
+      throw new Error('transport disconnected');
+    });
+
+    const checks = await new ToolsCallErrorScenario().run(ctx);
+
+    expect(checks[0]).toMatchObject({
+      id: 'tools-call-error',
+      status: 'FAILURE',
+      errorMessage: 'Failed: transport disconnected'
+    });
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });
