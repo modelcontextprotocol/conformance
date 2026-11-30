@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import path from 'path';
 import { DNSRebindingProtectionScenario } from './dns-rebinding';
+import { ServerInitializeScenario } from './lifecycle';
 import { ResourcesNotFoundErrorScenario } from './resources';
 import { CachingScenario } from './caching';
 import { ToolsListScenario } from './tools';
@@ -518,5 +519,43 @@ describe('Server scenario negative tests', () => {
         'SKIPPED'
       );
     });
+  });
+
+  describe('server-initialize version negotiation', () => {
+    let serverProcess: ChildProcess | null = null;
+    const PORT = 3010;
+
+    beforeAll(async () => {
+      serverProcess = await startServer(
+        path.join(
+          process.cwd(),
+          'examples/servers/typescript/version-negotiation-broken.ts'
+        ),
+        PORT
+      );
+    }, 35000);
+
+    afterAll(async () => {
+      await stopServer(serverProcess);
+    });
+
+    it('emits FAILURE for server-version-negotiate against a server that blindly echoes unsupported versions', async () => {
+      const scenario = new ServerInitializeScenario();
+      const checks = await scenario.run(
+        testContext(`http://localhost:${PORT}/mcp`, LATEST_SPEC_VERSION)
+      );
+
+      expect(checks.find((c) => c.id === 'server-initialize')?.status).toBe(
+        'SUCCESS'
+      );
+      expect(checks.find((c) => c.id === 'server-version-echo')?.status).toBe(
+        'SUCCESS'
+      );
+      const negotiate = checks.find((c) => c.id === 'server-version-negotiate');
+      expect(negotiate?.status).toBe('FAILURE');
+      expect(negotiate?.errorMessage).toContain(
+        'echoed unsupported protocolVersion'
+      );
+    }, 10000);
   });
 });

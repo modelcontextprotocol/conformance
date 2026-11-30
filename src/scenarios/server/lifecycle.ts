@@ -12,6 +12,7 @@ import {
   connectToServer,
   terminateSessionRaw
 } from '../../connection/sdk-client';
+import { runVersionNegotiationChecks } from './version-negotiation';
 
 const VISIBLE_ASCII_REGEX = /^[\x21-\x7E]+$/;
 
@@ -191,6 +192,10 @@ and validates session ID format if one is assigned.`;
         await terminateSessionRaw(serverUrl, rawSessionId, ctx.specVersion);
       }
     }
+
+    checks.push(
+      ...(await runVersionNegotiationChecks(serverUrl, ctx.specVersion, fetch))
+    );
 
     return checks;
   }
