@@ -90,29 +90,29 @@
 #   excluded receiver row scoping `eventId` dedup to the subscription.
 #   No row quoted the removed JWKS or egress text.
 #
-# coverage: 134 declared checks plus 40 excluded rows, and every declared
-#   check is emitted by a scenario. On 2026-11-30
-#   sep-3415-mcp-method-mismatch-rejected was added after the conformance
-#   PR 521 review: a named events/* request whose Mcp-Method names another
-#   method is rejected like an Mcp-Name mismatch. On 2026-11-08
-#   sep-3415-delivery-webhook-id-per-message was added, and the receiver's
-#   per-subscription eventId dedup was listed as excluded. On 2026-10-20 the three sep-3415-mcp-name-*
-#   rows were added, and sep-3415-subscribe-auth-required and
-#   sep-3415-subscribe-refresh-replaces-secret moved to excluded: no run over
-#   the wire could pass either, so they read as permanent red and amber
-#   (conformance PR 521 review). Earlier, five rows that nothing could emit moved to
-#   excluded on 2026-10-15 (panyam/mcpkit#1535): sep-3415-error-forbidden and
-#   the two sep-3415-authz-* rows need a second principal, payload-minimality
-#   has no observable verdict, and capability-client-declaration is a MAY.
-#   Earlier on 2026-10-15
-#   sep-3415-stream-mode-unsupported was added (#1417), and
-#   sep-3415-schema-evolution-additive and sep-3415-breaking-change-new-name
-#   moved to excluded (#1465): both are SHOULDs about how a server chooses to
-#   evolve its catalog, which a harness forcing a change cannot observe. The
-#   2026-10-14 re-extraction before that dropped
-#   sep-3415-descriptor-description and added
-#   sep-3415-subscribe-refresh-before-present and
-#   sep-3415-unsubscribe-empty-result.
+# coverage: 147 declared checks plus 34 excluded rows, and every declared
+#   check is emitted by a scenario.
+#
+#   134 server rows (see the server branch's header: the 2026-10-14
+#   re-extraction dropped one and added two, on 2026-10-15 one more was added
+#   and seven moved to excluded, five of them because nothing could emit
+#   them, panyam/mcpkit#1535, and on 2026-10-20 the three
+#   sep-3415-mcp-name-* rows were added and two more moved to excluded, and on
+#   2026-11-08 sep-3415-delivery-webhook-id-per-message was added and one
+#   receiver row listed as excluded, and on 2026-11-30
+#   sep-3415-mcp-method-mismatch-rejected was added after the PR 521
+#   review), plus
+#   13 client rows: ten added with
+#   the client scenarios in modelcontextprotocol/conformance#540, and
+#   sep-3415-client-listen-opt-in with mcpkit #1505. Seven of the ten were
+#   excluded here as client obligations before a client scenario set existed. The other
+#   three the first sweep missed: the client half of the Fallback sentence
+#   (no `events/*` to a server that did not advertise the extension), "Clients
+#   SHOULD respect" `nextPollMs` under Enterprise Governance, and the receiver
+#   half of "Absent means null", which binds a client reading a poll response
+#   as much as a server reading a request. The remaining two,
+#   sep-3415-client-mcp-name-set and sep-3415-client-mcp-name-base64, came
+#   with the 2ec39b9c re-pin: the two client MUSTs in Routing Headers.
 #
 #   A keyword sweep of SEP-3415 at 2ec39b9c, outside code blocks and before the
 #   non-normative Appendix A, finds 137 RFC 2119 keyword occurrences: 35 MUST,
@@ -122,8 +122,8 @@
 #   had 144 (109 normative); the SEP states fewer rules with keywords and more
 #   as tables and examples.
 #
-#   Only 46 of the declared rows quote a sentence carrying a keyword. The other
-#   91 are shape requirements the document states declaratively — the
+#   Only 57 of the declared rows quote a sentence carrying a keyword. The other
+#   88 are shape requirements the document states declaratively — the
 #   `EventOccurrence` field table, the error-code table, the `events/list`
 #   descriptor fields, the response payloads. They are normative and directly
 #   testable, they are simply not written with a keyword, which is why the row
@@ -144,12 +144,12 @@
 #   `excluded:` at the foot of this file rather than deleted, so the sweep
 #   stays auditable against the document.
 #
-# excluded rather than declared: client-SDK and host obligations (poll floor,
-#   payload sanitization, policy evaluation), receiver obligations the harness
-#   implements rather than grades, server-SDK implementation guidance from the
-#   two "SDK Guidance" sections, and the WAF/deployment profile advisories.
-#   None is a server wire obligation, so declaring them would inflate the
-#   denominator with rows no server-side scenario could ever emit.
+# excluded rather than declared: client-SDK and host obligations no wire
+#   shows (secret generation, payload sanitization, policy evaluation),
+#   receiver obligations the harness implements rather than grades, server-SDK
+#   implementation guidance from the two "SDK Guidance" sections, and the
+#   WAF/deployment profile advisories. Declaring them would inflate the
+#   denominator with rows no scenario, server or client, could ever emit.
 #
 # deliberately not declared here: pagination semantics for `events/list`. The
 #   sketch defers them ("same semantics as tools/list etc."), so the obligation
@@ -208,6 +208,21 @@
 #       /.well-known/mcp-webhook-receiver.json over one path prefix and no other,
 #       so a server that takes the document path and one that handshakes are both
 #       exercised in a single run; EVENTS_RECEIVER_WELL_KNOWN=0 withholds it.
+#
+#   Client scenarios under src/scenarios/client/events/ (#540) emit the ten
+#   sep-3415-client-* rows. The harness runs the events server there and grades
+#   what the client sends:
+#     poll.ts (events-client-poll), 7 rows — drain, nextPollMs, the floor, the
+#       fresh cursor after truncated, null and absent cursors, re-list.
+#     push.ts (events-client-push), 2 rows — reconnect with cursor after the
+#       stream goes silent, and the null cursor on reconnect.
+#     webhook.ts (events-client-webhook), 2 rows — refresh before expiry with
+#       the same key, and the null cursor on resubscribe.
+#     no-extension.ts (events-client-no-extension), 1 row — no events/* to a
+#       server that did not declare the extension.
+#   sep-3415-client-null-cursor-not-replayed is emitted in all three delivery
+#   modes, since each has its own resume path. Negative controls for these are
+#   src/scenarios/client/events/events.test.ts.
 #
 # negative controls: src/scenarios/server/events/negative*.test.ts, one file per
 #   scenario over a shared fixture in negative-fixture.ts. A green run against
@@ -937,6 +952,47 @@ requirements:
     text: 'The `Mcp-Method` header is set to the JSON-RPC method name, as for every request.'
     url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#streamable-http-routing-headers
 
+  # === Client obligations (src/scenarios/client/events/, #540) ===
+  - check: sep-3415-client-no-events-without-extension
+    text: 'All `events/*` requests are client-initiated. A client MUST NOT send them to a server that has not advertised the extension'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#capability-negotiation
+  - check: sep-3415-client-listen-opt-in
+    text: 'Like the core `list_changed` notifications, it is delivered only on a `subscriptions/listen` stream, and only when the client opted in.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#dynamic-event-types
+  - check: sep-3415-client-relist-on-list-changed
+    text: 'The client SHOULD call `events/list` again to refresh its registry of event types.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#dynamic-event-types
+  - check: sep-3415-client-poll-drain-on-has-more
+    text: 'When it is `true`, the client SHOULD poll again immediately with the updated cursor, ignoring `nextPollMs`, to drain the backlog.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#response-1
+  - check: sep-3415-client-poll-respects-next-poll-ms
+    text: '`nextPollMs` lets servers control polling frequency dynamically, and clients SHOULD respect it.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#governance
+  - check: sep-3415-client-poll-floor
+    text: 'Clients SHOULD apply a configurable floor (default 1000 ms) so that a misbehaving server cannot induce a tight loop.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#response-1
+  - check: sep-3415-client-stream-reconnect-with-cursor
+    text: 'A client that has received neither an event nor a heartbeat for more than twice the heartbeat interval SHOULD treat the stream as dead and reconnect with its cursor.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#lifecycle
+  - check: sep-3415-client-refresh-before-expiry
+    text: 'Unless it was granted no expiry, the client MUST call `events/subscribe` again with the same subscription key before `refreshBefore` to keep the subscription alive.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#subscribing-eventssubscribe
+  - check: sep-3415-client-null-cursor-not-replayed
+    text: 'A client that receives `cursor: null` MUST NOT attempt to persist or replay from it. On reconnect or resubscribe it sends `cursor: null` (start from now)'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#cursor-lifecycle
+  - check: sep-3415-client-cursor-absent-tolerated
+    text: 'An absent `cursor` field MUST be treated identically to an explicit `cursor: null`. A sender MAY omit the field in place of writing `null`, and a receiver MUST NOT fail because it is missing.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#cursor-lifecycle
+  - check: sep-3415-client-truncated-persists-fresh-cursor
+    text: '`truncated: true` always implies a possible gap. Clients SHOULD treat it as one, for example by fetching authoritative state again with tools if it matters, and SHOULD persist the fresh cursor.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#cursor-lifecycle
+  - check: sep-3415-client-mcp-name-set
+    text: 'When `events/poll`, `events/stream`, `events/subscribe` or `events/unsubscribe` is sent over the Streamable HTTP transport, the client MUST set the `Mcp-Name` header (defined by [SEP-2243](./2243-http-standardization.md)) to the value of `params.name`, which is the event name.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#streamable-http-routing-headers
+  - check: sep-3415-client-mcp-name-base64
+    text: 'An event name that cannot be safely represented as a plain ASCII header value MUST be carried in the Base64 sentinel format.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#streamable-http-routing-headers
+
   # ==========================================================================
   # Excluded rows. Each carries an RFC 2119 keyword in the source but is not a
   # server wire obligation a harness can grade, so no server-side scenario can
@@ -945,30 +1001,12 @@ requirements:
   # ==========================================================================
 
   # --- Client / host obligations ---
-  - text: 'The client SHOULD call `events/list` again to refresh its registry of event types.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#dynamic-event-types
-    excluded: client-side obligation; needs a client-conformance scenario set
-  - text: 'When it is `true`, the client SHOULD poll again immediately with the updated cursor, ignoring `nextPollMs`, to drain the backlog.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#response-1
-    excluded: client-side obligation; needs a client-conformance scenario set
-  - text: 'Clients SHOULD apply a configurable floor (default 1000 ms) so that a misbehaving server cannot induce a tight loop.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#response-1
-    excluded: client-side obligation; needs a client-conformance scenario set
-  - text: 'Clients SHOULD NOT apply their default request timeout to `events/stream`: the heartbeat is the liveness signal. A client that has received neither an event nor a heartbeat for more than twice the heartbeat interval SHOULD treat the stream as dead and reconnect with its cursor.'
+  - text: 'Clients SHOULD NOT apply their default request timeout to `events/stream`: the heartbeat is the liveness signal.'
     url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#lifecycle
-    excluded: client-side obligation; needs a client-conformance scenario set
-  - text: 'Unless it was granted no expiry, the client MUST call `events/subscribe` again with the same subscription key before `refreshBefore` to keep the subscription alive.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#subscribing-eventssubscribe
-    excluded: client-side obligation; needs a client-conformance scenario set
+    excluded: client-side obligation; observing it needs a window longer than any client's default request timeout (60s in the TypeScript SDK), and the reconnect half of the sentence is declared as sep-3415-client-stream-reconnect-with-cursor (modelcontextprotocol/conformance#540)
   - text: 'Even with no expiry, clients SHOULD still call `events/subscribe` and `events/list` occasionally.'
     url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#subscription-ttl
-    excluded: client-side obligation; needs a client-conformance scenario set
-  - text: 'A client that receives `cursor: null` MUST NOT attempt to persist or replay from it. On reconnect or resubscribe it sends `cursor: null` (start from now)'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#cursor-lifecycle
-    excluded: client-side obligation; needs a client-conformance scenario set
-  - text: '`truncated: true` always implies a possible gap. Clients SHOULD treat it as one, for example by fetching authoritative state again with tools if it matters, and SHOULD persist the fresh cursor.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#cursor-lifecycle
-    excluded: client-side obligation; needs a client-conformance scenario set
+    excluded: client-side obligation; "occasionally" has no window a finite run can observe
   - text: 'Client SDKs SHOULD generate the secret for the application, and SHOULD NOT expose an interface that encourages hand-picked values.'
     url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#subscribing-eventssubscribe
     excluded: client-SDK guidance; not observable from the server under test
