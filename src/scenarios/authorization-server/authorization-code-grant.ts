@@ -10,6 +10,7 @@ import { request } from 'undici';
 import { createHash, randomBytes } from 'crypto';
 import { AuthorizationServerOptions } from '../../schemas';
 import { SpecReferences } from '../authorization-server/auth/spec-references';
+import { runAuthorizationEndpointProbes } from './authorization-endpoint-probes';
 
 const REDIRECT_URI_ORIGIN = 'http://127.0.0.1';
 const REDIRECT_URI_PATH = '/callback';
@@ -58,12 +59,18 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
 - HTTP response status code of token response MUST be 200 OK
 - Content-Type header of token response MUST be application/json
 - Cache-Control header of token response MUST be no-store
-- Token response MUST return a JSON response including access_token and token_type`;
+- Token response MUST return a JSON response including access_token and token_type
+- An authorization request without a code_challenge MUST be answered with the invalid_request authorization error response, an error redirect to the redirect URI (RFC 7636 §4.4.1, RFC 6749 §4.1.2.1); a code_verifier is accepted only if a code_challenge was sent (RFC 9700 §2.1.1)
+- An error redirect to the redirect URI MUST carry the state of the request (RFC 6749 §4.1.2.1)
+- The server MUST NOT redirect to a redirect URI that is not an exact match of a registered one (RFC 9700 §2.1; RFC 6749 §4.1.2.1)
+
+The last three requirements are checked without a login, by reading the authorization endpoint's answer to requests next to a valid control request. A server that answers every anonymous request with a login page, or refuses the control request, gets those checks reported as failed with a 'Not testable' reason (#248), not as passed.`;
 
   async run(
     options: AuthorizationServerOptions,
     details: Record<string, unknown>
   ): Promise<ConformanceCheck[]> {
+    let probeChecks: ConformanceCheck[] = [];
     try {
       if (!options.clientId) {
         return [
@@ -88,8 +95,18 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
       // Decide how we'll authenticate to the token endpoint *before*
       // binding a port and asking the user to open a browser.
       const authMethod = this.selectTokenAuthMethod(metadata, options);
+
+      // Negative checks that need no login: sent before the interactive
+      // login, so they are reported even if the login fails or is skipped.
+      probeChecks = await runAuthorizationEndpointProbes(
+        metadata,
+        options,
+        `${REDIRECT_URI_ORIGIN}:${options.port}${REDIRECT_URI_PATH}`,
+        authMethod
+      );
       if (authMethod === null) {
         return [
+          ...probeChecks,
           this.skippedCheck(
             'Server does not support client_secret_post, client_secret_basic, or none auth methods'
           )
@@ -134,10 +151,11 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
         this.validateTokenResponse(tokenResponse, errors);
 
         if (errors.length > 0) {
-          return [this.failureCheck(errors.join(', '))];
+          return [...probeChecks, this.failureCheck(errors.join(', '))];
         }
 
         return [
+          ...probeChecks,
           this.successCheck({
             authorizationRequest,
             authorizationResponseUrl,
@@ -148,7 +166,7 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
         callback.close();
       }
     } catch (error) {
-      return [this.failureCheck(error)];
+      return [...probeChecks, this.failureCheck(error)];
     }
   }
 
@@ -172,7 +190,10 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
       params.set('resource', options.resource);
     }
 
-    return `${metadata.authorization_endpoint}?${params.toString()}`;
+    // The endpoint may already have a query (RFC 6749 3.1): keep it.
+    const url = new URL(metadata.authorization_endpoint);
+    for (const [key, value] of params) url.searchParams.set(key, value);
+    return url.toString();
   }
 
   private validateAuthorizationResponse(
