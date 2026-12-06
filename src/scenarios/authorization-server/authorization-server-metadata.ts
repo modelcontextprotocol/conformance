@@ -27,7 +27,8 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
 - Content-Type header MUST be application/json
 - Return a JSON response including issuer, authorization_endpoint, token_endpoint and response_types_supported
 - The issuer value MUST match the URI obtained by removing the well-known URI string from the authorization server metadata URI.
-- (2025-11-25+) SHOULD include client_id_metadata_document_supported=true (Client ID Metadata Document support)`;
+- (2025-11-25+) SHOULD include client_id_metadata_document_supported=true (Client ID Metadata Document support)
+- (2025-11-25+) An OpenID Connect Discovery document, if served, MUST include code_challenge_methods_supported`;
 
   async run(
     options: AuthorizationServerOptions,
@@ -120,9 +121,100 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
           client_id_metadata_document_supported: cimdSupported
         }
       });
+
+      checks.push(await this.checkOpenIdConfigurationPkce(options.url));
     }
 
     return checks;
+  }
+
+  /**
+   * MCP "Authorization Code Protection": an authorization server providing
+   * OpenID Connect Discovery 1.0 MUST include code_challenge_methods_supported
+   * in that discovery document. The metadata check above stops at the first
+   * well-known URL that answers, so when RFC 8414 metadata is served the
+   * discovery document would otherwise never be examined (issue #612).
+   *
+   * A URL counts as serving a discovery document when it returns 200 with a
+   * JSON object whose issuer matches the server URL. OpenID Connect
+   * Discovery is optional when RFC 8414 metadata is served, so when no
+   * discovery document is served the check is SKIPPED rather than failed.
+   */
+  private async checkOpenIdConfigurationPkce(
+    serverUrl: string
+  ): Promise<ConformanceCheck> {
+    const discoveryUrls = this.createWellKnownUrl(serverUrl).filter((url) =>
+      url.includes('/.well-known/openid-configuration')
+    );
+
+    const documents: {
+      url: string;
+      code_challenge_methods_supported: unknown;
+    }[] = [];
+
+    for (const url of discoveryUrls) {
+      try {
+        const discoveryResponse = await request(url, { method: 'GET' });
+        if (discoveryResponse.statusCode !== 200) {
+          continue;
+        }
+        const discoveryBody = await this.parseJson(discoveryResponse);
+        if (discoveryBody.issuer !== serverUrl) {
+          continue;
+        }
+        documents.push({
+          url,
+          code_challenge_methods_supported:
+            discoveryBody.code_challenge_methods_supported
+        });
+      } catch {
+        // Not a served discovery document; proceed to the next URL.
+      }
+    }
+
+    const baseCheck = {
+      id: 'openid-configuration-pkce',
+      name: 'OpenIdConfigurationPkce',
+      description:
+        'OpenID Connect Discovery document includes code_challenge_methods_supported',
+      source: { introducedIn: '2025-11-25' } as const,
+      timestamp: new Date().toISOString(),
+      specReferences: [SpecReferences.MCP_AUTH_DISCOVERY]
+    };
+
+    if (documents.length === 0) {
+      return {
+        ...baseCheck,
+        status: 'SKIPPED',
+        errorMessage:
+          'No OpenID Connect Discovery document served; OpenID Connect Discovery is optional when RFC 8414 metadata is served',
+        details: { checkedUrls: discoveryUrls }
+      };
+    }
+
+    const missing = documents.filter(
+      (doc) => doc.code_challenge_methods_supported === undefined
+    );
+
+    if (missing.length > 0) {
+      return {
+        ...baseCheck,
+        status: 'FAILURE',
+        errorMessage: missing
+          .map(
+            (doc) =>
+              `OpenID Connect Discovery document at ${doc.url} does not include "code_challenge_methods_supported"`
+          )
+          .join(', '),
+        details: { documents }
+      };
+    }
+
+    return {
+      ...baseCheck,
+      status: 'SUCCESS',
+      details: { documents }
+    };
   }
 
   private createWellKnownUrl(serverUrl: string): string[] {
