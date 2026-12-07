@@ -57,6 +57,14 @@ export const AuthorizationServerOptionsSchema = z.object({
     .optional(),
   clientId: z.string().min(1, 'Client id cannot be empty').optional(),
   clientSecret: z.string().min(1, 'Client secret cannot be empty').optional(),
+  // Issue #620: base URL the authorization server fetches client metadata
+  // documents from. A publicly reachable https URL (fronted by a tunnel to
+  // the local document server) or a http://127.0.0.1:<port> URL that binds
+  // the document server directly to that port.
+  cimdDocumentBaseUrl: z
+    .string()
+    .url('CIMD document base URL must be a valid URL')
+    .optional(),
   // RFC 8707 §2: the resource value is an absolute URI with no fragment.
   resource: z
     .string()

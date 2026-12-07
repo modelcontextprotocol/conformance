@@ -117,6 +117,7 @@ import {
 } from './client/auth/index';
 import { listMetadataScenarios } from './client/auth/discovery-metadata';
 import { AuthorizationServerMetadataEndpointScenario } from './authorization-server/authorization-server-metadata';
+import { AuthorizationServerCimdScenario } from './authorization-server/authorization-server-cimd';
 import { AuthorizationCodeGrantScenario } from './authorization-server/authorization-code-grant';
 import { DPoPAuthorizationServerScenario } from './authorization-server/dpop';
 
@@ -300,6 +301,7 @@ const allClientScenariosListForAuthorizationServer: ClientScenarioForAuthorizati
   [
     // Authorization server scenarios
     new AuthorizationServerMetadataEndpointScenario(),
+    new AuthorizationServerCimdScenario(),
     new AuthorizationCodeGrantScenario(),
     new DPoPAuthorizationServerScenario()
   ];
