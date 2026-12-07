@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { AuthorizationServerMetadataEndpointScenario } from './authorization-server-metadata.js';
 import { request } from 'undici';
+import { runAuthorizationServerConformanceTest } from '../../runner/authorization-server.js';
 
 vi.mock('undici', () => ({
   request: vi.fn()
@@ -244,20 +245,157 @@ describe('AuthorizationServerMetadataEndpointScenario openid-configuration-pkce 
     expect(check.errorMessage).toContain('optional');
   });
 
-  it('does not count a 200 response whose issuer does not match as a discovery document', async () => {
+  it('returns FAILURE when a served discovery document has the wrong issuer', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    const wrongIssuer: Record<string, unknown> = {
+      ...validMetadata,
+      issuer: 'https://other.example.com'
+    };
+    delete wrongIssuer.code_challenge_methods_supported;
+    mockPerUrl({
+      [RFC8414_URL]: jsonResponse(200, validMetadata),
+      [OIDC_URL]: jsonResponse(200, wrongIssuer)
+    });
+
+    const checks = await scenario.run(OPTIONS, details);
+
+    const check = pkceCheck(checks);
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain('https://other.example.com');
+    expect(check.errorMessage).toContain('code_challenge_methods_supported');
+  });
+
+  it('returns FAILURE when code_challenge_methods_supported is null', async () => {
     const scenario = new AuthorizationServerMetadataEndpointScenario();
     mockPerUrl({
       [RFC8414_URL]: jsonResponse(200, validMetadata),
       [OIDC_URL]: jsonResponse(200, {
         ...validMetadata,
-        issuer: 'https://other.example.com'
+        code_challenge_methods_supported: null
       })
     });
 
     const checks = await scenario.run(OPTIONS, details);
 
     const check = pkceCheck(checks);
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain('expected an array');
+  });
+
+  it('records why each URL did not count when SKIPPED', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    const pathedUrl = `${SERVER_URL}/auth`;
+    const notJson = {
+      statusCode: 200,
+      headers: { 'content-type': 'text/html' },
+      body: {
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        }
+      }
+    } as any;
+    mockPerUrl({
+      [`${SERVER_URL}/.well-known/oauth-authorization-server/auth`]:
+        jsonResponse(200, { ...validMetadata, issuer: pathedUrl }),
+      [`${SERVER_URL}/.well-known/openid-configuration/auth`]: notJson,
+      [`${pathedUrl}/.well-known/openid-configuration`]: jsonResponse(200, {
+        hello: 'world'
+      })
+    });
+
+    const checks = await scenario.run({ ...OPTIONS, url: pathedUrl }, details);
+
+    const check = pkceCheck(checks);
     expect(check.status).toBe('SKIPPED');
+    expect(check.details!.checkedUrls).toEqual([
+      {
+        url: `${SERVER_URL}/.well-known/openid-configuration/auth`,
+        result: 'status 200, body is not a JSON object'
+      },
+      {
+        url: `${pathedUrl}/.well-known/openid-configuration`,
+        result: 'status 200, JSON object has no "issuer"'
+      }
+    ]);
+  });
+
+  it('records the status code of each URL when SKIPPED', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    mockPerUrl({
+      [RFC8414_URL]: jsonResponse(200, validMetadata),
+      [OIDC_URL]: jsonResponse(404)
+    });
+
+    const checks = await scenario.run(OPTIONS, details);
+
+    const check = pkceCheck(checks);
+    expect(check.status).toBe('SKIPPED');
+    expect(check.details!.checkedUrls).toEqual([
+      { url: OIDC_URL, result: 'status 404' }
+    ]);
+  });
+
+  it('is emitted even when the metadata check fails before reading a body', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    const oidcWithoutPkce: Record<string, unknown> = { ...validMetadata };
+    delete oidcWithoutPkce.code_challenge_methods_supported;
+    mockPerUrl({
+      [RFC8414_URL]: {
+        ...jsonResponse(200, validMetadata),
+        headers: { 'content-type': 'text/plain' }
+      },
+      [OIDC_URL]: jsonResponse(200, oidcWithoutPkce)
+    });
+
+    const checks = await scenario.run(OPTIONS, details);
+
+    expect(checks[0].status).toBe('FAILURE');
+    expect(checks[0].errorMessage).toContain('Content-Type');
+    const check = pkceCheck(checks);
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain(OIDC_URL);
+  });
+
+  it.each(['2025-11-25', '2026-07-28'] as const)(
+    'is reported when running at spec version %s',
+    async (specVersion) => {
+      const oidcWithoutPkce: Record<string, unknown> = { ...validMetadata };
+      delete oidcWithoutPkce.code_challenge_methods_supported;
+      mockPerUrl({
+        [RFC8414_URL]: jsonResponse(200, validMetadata),
+        [OIDC_URL]: jsonResponse(200, oidcWithoutPkce)
+      });
+
+      const result = await runAuthorizationServerConformanceTest(
+        OPTIONS,
+        'authorization-server-metadata-endpoint',
+        {},
+        undefined,
+        specVersion
+      );
+
+      const check = pkceCheck(result.checks);
+      expect(check.status).toBe('FAILURE');
+    }
+  );
+
+  it('is not reported when running at spec version 2025-06-18', async () => {
+    mockPerUrl({
+      [RFC8414_URL]: jsonResponse(200, validMetadata),
+      [OIDC_URL]: jsonResponse(404)
+    });
+
+    const result = await runAuthorizationServerConformanceTest(
+      OPTIONS,
+      'authorization-server-metadata-endpoint',
+      {},
+      undefined,
+      '2025-06-18'
+    );
+
+    expect(
+      result.checks.find((c) => c.id === 'openid-configuration-pkce')
+    ).toBeUndefined();
   });
 
   it('checks each served discovery document when the server has a path', async () => {

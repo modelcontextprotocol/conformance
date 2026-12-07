@@ -121,24 +121,31 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
           client_id_metadata_document_supported: cimdSupported
         }
       });
-
-      checks.push(await this.checkOpenIdConfigurationPkce(options.url));
     }
+
+    // Emitted even when the metadata check above failed early: it reads the
+    // discovery documents itself, not the first metadata response.
+    checks.push(await this.checkOpenIdConfigurationPkce(options.url));
 
     return checks;
   }
 
   /**
-   * MCP "Authorization Code Protection": an authorization server providing
-   * OpenID Connect Discovery 1.0 MUST include code_challenge_methods_supported
-   * in that discovery document. The metadata check above stops at the first
-   * well-known URL that answers, so when RFC 8414 metadata is served the
-   * discovery document would otherwise never be examined (issue #612).
+   * MCP "Authorization Code Protection" (2025-11-25, and the authorization
+   * security considerations page in 2026-07-28): an authorization server
+   * providing OpenID Connect Discovery 1.0 MUST include
+   * code_challenge_methods_supported in that discovery document. The metadata
+   * check above stops at the first well-known URL that answers, so when RFC
+   * 8414 metadata is served the discovery document would otherwise never be
+   * examined (issue #612).
    *
-   * A URL counts as serving a discovery document when it returns 200 with a
-   * JSON object whose issuer matches the server URL. OpenID Connect
-   * Discovery is optional when RFC 8414 metadata is served, so when no
-   * discovery document is served the check is SKIPPED rather than failed.
+   * A URL serves a discovery document when it returns 200 with a JSON object
+   * that has an issuer member. A served document FAILS if its issuer does not
+   * match the server URL (OpenID Connect Discovery 1.0 section 4.3) or if
+   * code_challenge_methods_supported is not an array. Only presence is
+   * required here, not S256. OpenID Connect Discovery is optional when RFC
+   * 8414 metadata is served, so when no URL serves a document the check is
+   * SKIPPED, with what each URL returned in details.
    */
   private async checkOpenIdConfigurationPkce(
     serverUrl: string
@@ -147,28 +154,76 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
       url.includes('/.well-known/openid-configuration')
     );
 
+    const checkedUrls: { url: string; result: string }[] = [];
+    const errors: string[] = [];
     const documents: {
       url: string;
+      issuer: unknown;
       code_challenge_methods_supported: unknown;
     }[] = [];
 
     for (const url of discoveryUrls) {
+      let discoveryResponse: any;
       try {
-        const discoveryResponse = await request(url, { method: 'GET' });
-        if (discoveryResponse.statusCode !== 200) {
-          continue;
-        }
-        const discoveryBody = await this.parseJson(discoveryResponse);
-        if (discoveryBody.issuer !== serverUrl) {
-          continue;
-        }
-        documents.push({
+        discoveryResponse = await request(url, { method: 'GET' });
+      } catch (error) {
+        checkedUrls.push({
           url,
-          code_challenge_methods_supported:
-            discoveryBody.code_challenge_methods_supported
+          result: `request failed: ${error instanceof Error ? error.message : String(error)}`
         });
+        continue;
+      }
+      if (discoveryResponse.statusCode !== 200) {
+        checkedUrls.push({
+          url,
+          result: `status ${discoveryResponse.statusCode}`
+        });
+        continue;
+      }
+
+      let discoveryBody: unknown;
+      try {
+        discoveryBody = await discoveryResponse.body.json();
       } catch {
-        // Not a served discovery document; proceed to the next URL.
+        discoveryBody = undefined;
+      }
+      if (
+        typeof discoveryBody !== 'object' ||
+        discoveryBody === null ||
+        Array.isArray(discoveryBody)
+      ) {
+        checkedUrls.push({
+          url,
+          result: 'status 200, body is not a JSON object'
+        });
+        continue;
+      }
+      const doc = discoveryBody as Record<string, unknown>;
+      if (!('issuer' in doc)) {
+        checkedUrls.push({
+          url,
+          result: 'status 200, JSON object has no "issuer"'
+        });
+        continue;
+      }
+
+      checkedUrls.push({ url, result: 'status 200, discovery document' });
+      documents.push({
+        url,
+        issuer: doc.issuer,
+        code_challenge_methods_supported: doc.code_challenge_methods_supported
+      });
+      if (doc.issuer !== serverUrl) {
+        errors.push(
+          `OpenID Connect Discovery document at ${url} has issuer ${JSON.stringify(doc.issuer)}, expected ${JSON.stringify(serverUrl)}`
+        );
+      }
+      if (!Array.isArray(doc.code_challenge_methods_supported)) {
+        errors.push(
+          doc.code_challenge_methods_supported === undefined
+            ? `OpenID Connect Discovery document at ${url} does not include "code_challenge_methods_supported"`
+            : `OpenID Connect Discovery document at ${url} has "code_challenge_methods_supported" ${JSON.stringify(doc.code_challenge_methods_supported)}, expected an array`
+        );
       }
     }
 
@@ -176,10 +231,13 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
       id: 'openid-configuration-pkce',
       name: 'OpenIdConfigurationPkce',
       description:
-        'OpenID Connect Discovery document includes code_challenge_methods_supported',
+        'OpenID Connect Discovery document, if served, includes code_challenge_methods_supported',
       source: { introducedIn: '2025-11-25' } as const,
       timestamp: new Date().toISOString(),
-      specReferences: [SpecReferences.MCP_AUTH_DISCOVERY]
+      specReferences: [
+        SpecReferences.MCP_AUTH_CODE_PROTECTION,
+        SpecReferences.MCP_AUTH_CODE_PROTECTION_2026_07_28
+      ]
     };
 
     if (documents.length === 0) {
@@ -188,32 +246,23 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
         status: 'SKIPPED',
         errorMessage:
           'No OpenID Connect Discovery document served; OpenID Connect Discovery is optional when RFC 8414 metadata is served',
-        details: { checkedUrls: discoveryUrls }
+        details: { checkedUrls }
       };
     }
 
-    const missing = documents.filter(
-      (doc) => doc.code_challenge_methods_supported === undefined
-    );
-
-    if (missing.length > 0) {
+    if (errors.length > 0) {
       return {
         ...baseCheck,
         status: 'FAILURE',
-        errorMessage: missing
-          .map(
-            (doc) =>
-              `OpenID Connect Discovery document at ${doc.url} does not include "code_challenge_methods_supported"`
-          )
-          .join(', '),
-        details: { documents }
+        errorMessage: errors.join(', '),
+        details: { checkedUrls, documents }
       };
     }
 
     return {
       ...baseCheck,
       status: 'SUCCESS',
-      details: { documents }
+      details: { checkedUrls, documents }
     };
   }
 
