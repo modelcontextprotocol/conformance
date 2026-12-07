@@ -5,9 +5,10 @@
 import {
   ClientScenario,
   ConformanceCheck,
-  DRAFT_PROTOCOL_VERSION
+  DRAFT_PROTOCOL_VERSION,
+  specVersionAtLeast
 } from '../../types';
-import type { RunContext } from '../../connection';
+import { isStateless, type RunContext } from '../../connection';
 import type { CompleteResult, EmptyResult } from '../../spec-types/2025-06-18';
 
 export class LoggingSetLevelScenario implements ClientScenario {
@@ -260,6 +261,21 @@ export class CompletionCompleteScenario implements ClientScenario {
           errors.push('Missing values array in completion');
         if (!Array.isArray(result.completion.values))
           errors.push('completion.values is not an array');
+      }
+
+      // With --force on older versions, only check the completion response.
+      if (
+        errors.length === 0 &&
+        specVersionAtLeast(ctx.specVersion, this.source.introducedIn)
+      ) {
+        const discovery = await conn.discover();
+        const capabilities = discovery.capabilities as
+          | Record<string, unknown>
+          | undefined;
+        if (!capabilities?.completions) {
+          const method = isStateless(ctx) ? 'server/discover' : 'initialize';
+          errors.push(`Missing capabilities.completions in ${method}`);
+        }
       }
 
       checks.push({
