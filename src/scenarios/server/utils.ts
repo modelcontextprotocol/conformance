@@ -263,6 +263,7 @@ export class CompletionCompleteScenario implements ClientScenario {
           errors.push('completion.values is not an array');
       }
 
+      // With --force on older versions, only check the completion response.
       if (
         errors.length === 0 &&
         specVersionAtLeast(ctx.specVersion, this.source.introducedIn)
