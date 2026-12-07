@@ -1408,7 +1408,8 @@ app.post('/mcp', async (req, res) => {
             prompts: { listChanged: true },
             // resources/list, resources/templates/list and resources/read are
             // served on this path, so the capability must be declared too.
-            resources: {}
+            resources: {},
+            completions: {}
           },
           // Spec PR #3002: server identity lives in the result `_meta`.
           _meta: {
