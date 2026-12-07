@@ -516,6 +516,37 @@ describe('AuthorizationCodeGrantScenario', () => {
     expect((tokenCall[1] as any).headers.authorization).toBeUndefined();
   });
 
+  it('falls back to none when a secret is configured but the AS offers only none', async () => {
+    const scenario = new AuthorizationCodeGrantScenario();
+
+    mockCallbackServer(
+      scenario,
+      (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
+    );
+
+    const noneOnlyMetadata = {
+      ...METADATA,
+      token_endpoint_auth_methods_supported: ['none']
+    };
+    const details = {
+      'authorization-server-metadata-endpoint': { body: noneOnlyMetadata }
+    };
+
+    mockTokenResponse({
+      access_token: 'access-token',
+      token_type: 'Bearer'
+    });
+
+    const checks = await scenario.run(OPTIONS, details);
+
+    expect(checks[0].status).toBe('SUCCESS');
+    const tokenCall = mockedRequest.mock.calls[0];
+    const params = new URLSearchParams((tokenCall[1] as any).body);
+    expect(params.get('client_id')).toBe('client');
+    expect(params.get('client_secret')).toBeNull();
+    expect((tokenCall[1] as any).headers.authorization).toBeUndefined();
+  });
+
   it('returns SKIPPED when client_secret_post and client_secret_basic are missing', async () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
