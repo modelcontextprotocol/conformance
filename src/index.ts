@@ -772,6 +772,10 @@ program
     'Canonical URI of the MCP server the token is for (RFC 8707 resource parameter)'
   )
   .option(
+    '--cimd-document-base-url <url>',
+    'Base URL the authorization server fetches client metadata documents from (authorization-server-cimd scenario): a publicly reachable https URL fronted by a tunnel to the local document server on port 3001, or a http://127.0.0.1:<port> URL to bind the document server directly to that port'
+  )
+  .option(
     '-p, --port <port>',
     'Port for the local OAuth callback server; register http://127.0.0.1:<port>/callback as a redirect URI',
     (value) => Number(value),
