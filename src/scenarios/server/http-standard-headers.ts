@@ -18,7 +18,6 @@ import http from 'http';
 import {
   ClientScenario,
   ConformanceCheck,
-  LATEST_SPEC_VERSION,
   SpecVersion,
   protocolVersionFor
 } from '../../types';
@@ -132,14 +131,22 @@ function untestableMcpNameCases(checks: ConformanceCheck[], reason: string) {
  * Helper to send a raw HTTP POST request with custom headers.
  * Uses Node.js http.request to preserve exact header casing and values,
  * avoiding normalization that fetch()/Headers may apply.
+ *
+ * Every request declares the run's `specVersion` in both places the wire
+ * carries it: the MCP-Protocol-Version header and the SEP-2575 `_meta` on the
+ * body (issue #311). The cases built on this only mangle the Mcp-* headers.
  */
 async function sendRawRequest(
   serverUrl: string,
-  body: object,
+  specVersion: SpecVersion,
+  body: { params?: Record<string, unknown>; [key: string]: unknown },
   headers: Record<string, string> = {}
 ): Promise<{ status: number; body: any; headers: http.IncomingHttpHeaders }> {
   const url = new URL(serverUrl);
-  const bodyStr = JSON.stringify(body);
+  const bodyStr = JSON.stringify({
+    ...body,
+    params: withRequestMeta(body.params, specVersion)
+  });
 
   return new Promise((resolve, reject) => {
     const req = http.request(
@@ -152,6 +159,7 @@ async function sendRawRequest(
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',
           'Content-Length': Buffer.byteLength(bodyStr),
+          'MCP-Protocol-Version': protocolVersionFor(specVersion),
           ...headers
         }
       },
@@ -309,12 +317,8 @@ export class HttpHeaderValidationScenario implements ClientScenario {
 - Server MUST return HTTP 400 Bad Request for validation failures
 - Server MUST return JSON-RPC error with code -32020 (HeaderMismatch)`;
 
-  /** Spec version of the current run; requests declare its wire version. */
-  private specVersion: SpecVersion = LATEST_SPEC_VERSION;
-
   async run(ctx: RunContext): Promise<ConformanceCheck[]> {
-    const { serverUrl } = ctx;
-    this.specVersion = ctx.specVersion;
+    const { serverUrl, specVersion } = ctx;
     const checks: ConformanceCheck[] = [];
 
     try {
@@ -324,7 +328,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
         serverUrl,
         'tools/list',
         undefined,
-        { specVersion: ctx.specVersion }
+        { specVersion }
       );
       if (!toolsResponse.body?.result) {
         // The server under test could not even answer a conformant tools/list:
@@ -355,10 +359,6 @@ export class HttpHeaderValidationScenario implements ClientScenario {
         tools?: Array<{ name: string; inputSchema?: unknown }>;
       };
 
-      const baseHeaders: Record<string, string> = {
-        'MCP-Protocol-Version': protocolVersionFor(ctx.specVersion)
-      };
-
       let idCounter = 100;
       const nextId = () => idCounter++;
 
@@ -367,7 +367,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
       await this.testCase(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         'reject',
         REJECT_STATUS_CHECK_ID,
@@ -382,7 +382,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
       await this.testCase(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         'reject',
         REJECT_STATUS_CHECK_ID,
@@ -400,7 +400,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
         await this.testCase(
           checks,
           serverUrl,
-          baseHeaders,
+          specVersion,
           nextId,
           'reject',
           REJECT_STATUS_CHECK_ID,
@@ -422,7 +422,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
         await this.testCase(
           checks,
           serverUrl,
-          baseHeaders,
+          specVersion,
           nextId,
           'accept',
           'sep-2243-server-accepts-whitespace-header-value',
@@ -451,7 +451,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
         await this.testCase(
           checks,
           serverUrl,
-          baseHeaders,
+          specVersion,
           nextId,
           'reject',
           REJECT_STATUS_CHECK_ID,
@@ -487,7 +487,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
       await this.testCase(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         'accept',
         'sep-2243-header-name-case-insensitive',
@@ -502,7 +502,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
       await this.testCase(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         'accept',
         'sep-2243-header-name-case-insensitive',
@@ -517,7 +517,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
       await this.testCase(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         'reject',
         REJECT_STATUS_CHECK_ID,
@@ -546,7 +546,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
   private async testCase(
     checks: ConformanceCheck[],
     serverUrl: string,
-    baseHeaders: Record<string, string>,
+    specVersion: SpecVersion,
     nextId: () => number,
     expectation: 'accept' | 'reject',
     checkId: string,
@@ -558,17 +558,12 @@ export class HttpHeaderValidationScenario implements ClientScenario {
     details: Record<string, unknown>
   ): Promise<void> {
     try {
-      // Issue #311: every raw request carries the SEP-2575 _meta fields — the
-      // header-validation cases only mangle headers, never the body metadata.
-      const requestBody = {
-        ...body,
-        id: body.id === 0 ? nextId() : body.id,
-        params: withRequestMeta(body.params, this.specVersion)
-      };
-      const response = await sendRawRequest(serverUrl, requestBody, {
-        ...baseHeaders,
-        ...extraHeaders
-      });
+      const response = await sendRawRequest(
+        serverUrl,
+        specVersion,
+        { ...body, id: body.id === 0 ? nextId() : body.id },
+        extraHeaders
+      );
       if (expectation === 'reject') {
         // Standard-header rejection: 400 is MUST, -32020 is SHOULD. All
         // standard-header rejection cases collapse onto the coarse requirement
@@ -626,12 +621,8 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
 - Server MUST treat values without =?base64?...?= wrapper as literal
 - Server MUST reject requests where custom header is omitted but value is in body`;
 
-  /** Spec version of the current run; requests declare its wire version. */
-  private specVersion: SpecVersion = LATEST_SPEC_VERSION;
-
   async run(ctx: RunContext): Promise<ConformanceCheck[]> {
-    const { serverUrl } = ctx;
-    this.specVersion = ctx.specVersion;
+    const { serverUrl, specVersion } = ctx;
     const checks: ConformanceCheck[] = [];
 
     try {
@@ -641,7 +632,7 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
         serverUrl,
         'tools/list',
         undefined,
-        { specVersion: ctx.specVersion }
+        { specVersion }
       );
       if (!toolsResponse.body?.result) {
         // The server under test could not even answer a conformant tools/list:
@@ -695,10 +686,6 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
         );
         return checks;
       }
-
-      const baseHeaders: Record<string, string> = {
-        'MCP-Protocol-Version': protocolVersionFor(ctx.specVersion)
-      };
 
       // Find the first x-mcp-header annotated STRING property
       // that is callable with minimal arguments to avoid schema validation failures
@@ -764,7 +751,7 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
       await this.testBase64Case(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         'accept',
         'sep-2243-server-decode-base64',
@@ -788,7 +775,7 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
       await this.testBase64Case(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         'reject',
         'sep-2243-server-reject-invalid-param-chars',
@@ -807,7 +794,7 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
       await this.testBase64Case(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         'reject',
         'sep-2243-server-reject-invalid-param-chars',
@@ -826,7 +813,7 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
       await this.testBase64Case(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         'accept',
         'sep-2243-server-validate-param-match',
@@ -845,7 +832,7 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
       await this.testBase64Case(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         'accept',
         'sep-2243-server-validate-param-match',
@@ -865,7 +852,7 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
       await this.testMissingCustomHeader(
         checks,
         serverUrl,
-        baseHeaders,
+        specVersion,
         nextId,
         xMcpTool.name,
         paramName,
@@ -941,7 +928,7 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
   private async testBase64Case(
     checks: ConformanceCheck[],
     serverUrl: string,
-    baseHeaders: Record<string, string>,
+    specVersion: SpecVersion,
     nextId: () => number,
     expectation: 'accept' | 'reject',
     checkId: string,
@@ -958,22 +945,17 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
     try {
       const response = await sendRawRequest(
         serverUrl,
+        specVersion,
         {
           jsonrpc: '2.0',
           id: nextId(),
           method: 'tools/call',
-          // Issue #311: the body always carries the SEP-2575 _meta fields —
-          // these cases only vary the Mcp-Param header value.
-          params: withRequestMeta(
-            {
-              name: toolName,
-              arguments: { ...defaultArgs, [paramName]: bodyValue }
-            },
-            this.specVersion
-          )
+          params: {
+            name: toolName,
+            arguments: { ...defaultArgs, [paramName]: bodyValue }
+          }
         },
         {
-          ...baseHeaders,
           ...defaultHeaders,
           'Mcp-Method': 'tools/call',
           'Mcp-Name': toolName,
@@ -1035,7 +1017,7 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
   private async testMissingCustomHeader(
     checks: ConformanceCheck[],
     serverUrl: string,
-    baseHeaders: Record<string, string>,
+    specVersion: SpecVersion,
     nextId: () => number,
     toolName: string,
     paramName: string,
@@ -1047,22 +1029,17 @@ export class HttpCustomHeaderServerValidationScenario implements ClientScenario 
       // Send tools/call with value in body but NO Mcp-Param header
       const response = await sendRawRequest(
         serverUrl,
+        specVersion,
         {
           jsonrpc: '2.0',
           id: nextId(),
           method: 'tools/call',
-          // Issue #311: the body always carries the SEP-2575 _meta fields —
-          // this case only omits the Mcp-Param header.
-          params: withRequestMeta(
-            {
-              name: toolName,
-              arguments: { ...defaultArgs, [paramName]: 'test-value' }
-            },
-            this.specVersion
-          )
+          params: {
+            name: toolName,
+            arguments: { ...defaultArgs, [paramName]: 'test-value' }
+          }
         },
         {
-          ...baseHeaders,
           ...defaultHeaders,
           'Mcp-Method': 'tools/call',
           'Mcp-Name': toolName
