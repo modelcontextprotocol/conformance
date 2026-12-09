@@ -15,9 +15,10 @@
 #   part that check observes.
 #
 # Scope: the card a server hosts at its reserved location. Hosting is a MAY, so
-#   only a 2xx there is graded; any other status skips every check. AI Catalog discovery
-#   (/.well-known/ai-catalog.json) is out of scope: it belongs to the AI Catalog
-#   specification, not to this extension.
+#   a 2xx there is graded (same-origin redirects followed); 400, 404, 405, 406
+#   or 410 skips every check; any other status fails sep-2127-card-schema-valid
+#   (conformance#605). AI Catalog discovery (/.well-known/ai-catalog.json) is out
+#   of scope: it belongs to the AI Catalog specification, not to this extension.
 sep: 2127
 spec_url: https://github.com/modelcontextprotocol/ext-server-card/blob/28db12c9b4a379489d46e49bf1bd4a991f05c9b7/docs/discovery.md
 requirements:
@@ -61,7 +62,9 @@ requirements:
     url: https://github.com/modelcontextprotocol/ext-server-card/blob/28db12c9b4a379489d46e49bf1bd4a991f05c9b7/docs/discovery.md#cors-requirements
 
   # === Caching ===
-  # A Cache-Control header is present. The `public, max-age=3600` the spec shows in a code block under this SHOULD is not graded.
+  # Graded as the exact pair `public, max-age=3600`, the code block under this
+  # sentence, per conformance#605 (issuecomment-7557133556): "both public and
+  # max-age=3600 should be graded". The sentence itself is generic.
   - check: sep-2127-cache-control
     text: 'Server Card hosts SHOULD include caching headers to reduce unnecessary requests:'
     url: https://github.com/modelcontextprotocol/ext-server-card/blob/28db12c9b4a379489d46e49bf1bd4a991f05c9b7/docs/discovery.md#caching
@@ -100,7 +103,7 @@ requirements:
 
   # === Not tested ===
   - text: 'MCP Servers MAY host their Server Card at `GET <streamable-http-url>/server-card`, which we reserve for this purpose, though any unreserved URI (on any domain) is valid.'
-    excluded: 'Optional (MAY). Not a check of its own: only a 2xx at that location is graded as a hosted card, and any other status skips every check.'
+    excluded: 'Optional (MAY). Not a check of its own: a 2xx at that location is graded as a hosted card (same-origin redirects are followed; CORS is graded at the reserved location), 400, 404, 405, 406 or 410 skips every check, and any other status, or a redirect to another origin, fails sep-2127-card-schema-valid.'
   - text: 'After a client identifies a Server Card URL from an AI Catalog, it SHOULD request that URL expressing the `application/mcp-server-card+json` media type.'
     excluded: 'A client requirement. This scenario tests servers; the harness sends that Accept header itself.'
   - text: 'Hosted Server Cards MUST be served over HTTPS (TLS 1.2 or later) in production. HTTP MAY be used for local development only.'

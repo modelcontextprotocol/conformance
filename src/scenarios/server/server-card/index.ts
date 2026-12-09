@@ -9,11 +9,17 @@
  * v1 schema, which adds Remote.extensionsInfo, ext-server-card#55).
  *
  * Hosting a card is a MAY ("MCP Servers MAY host their Server Card at
- * `GET <streamable-http-url>/server-card`"). Only a 2xx there counts as hosting
- * a card, and the checks run against it: a 200 HTML page fails
- * sep-2127-card-schema-valid instead of skipping. Any other status (404, 405, a
- * redirect, an auth challenge) means the optional feature is not offered, so
- * every check is SKIPPED. No answer at all fails sep-2127-card-schema-valid.
+ * `GET <streamable-http-url>/server-card`"). Whether a card is hosted is decided
+ * on a plain GET without an Origin header, so a server that guards its whole
+ * prefix against foreign Origins (as dns-rebinding.ts expects of localhost
+ * servers) is not failed for the probe itself. Same-origin redirects are
+ * followed (up to 3). A 2xx is a hosted card and the checks run against it: a
+ * 200 HTML page fails sep-2127-card-schema-valid instead of skipping. 400, 404,
+ * 405, 406 and 410 mean no card is offered, so every check is SKIPPED (a
+ * streamable HTTP handler that owns the whole /mcp/ prefix answers 400 there).
+ * Every other status fails sep-2127-card-schema-valid (conformance#605:
+ * "unexpected status codes should fail"), as do a redirect to another origin
+ * and no answer at all.
  *
  * Plain HTTP (GET with and without If-None-Match, and a CORS preflight) goes
  * through undici beside the MCP connection, as dns-rebinding.ts does. The
@@ -35,6 +41,10 @@ import serverCardSchema from './server-card.schema.json';
 const SERVER_CARD_MEDIA_TYPE = 'application/mcp-server-card+json';
 /** Any browser origin the server does not know; CORS for cards must allow it. */
 const PROBE_ORIGIN = 'https://conformance-client.example';
+/** Statuses that mean no card is offered at the location. */
+const NO_CARD = new Set([400, 404, 405, 406, 410]);
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 3;
 
 const PIN = '28db12c9b4a379489d46e49bf1bd4a991f05c9b7';
 const DISCOVERY = `https://github.com/modelcontextprotocol/ext-server-card/blob/${PIN}/docs/discovery.md`;
@@ -233,7 +243,7 @@ const CHECKS = [
   [
     'sep-2127-cache-control',
     'ServerCardCacheControl',
-    'The card response carries a Cache-Control header',
+    'The card response carries Cache-Control: public, max-age=3600',
     'WARNING',
     [REF_CACHING]
   ],
@@ -335,12 +345,12 @@ export class ServerCardScenario implements ClientScenario {
   } as const;
   description = `SEP-2127 MCP Server Cards: the card a server hosts at its reserved location, and whether it agrees with the live server.
 
-**Optional feature:** servers MAY host a Server Card at \`GET <streamable-http-url>/server-card\`. Only a 2xx response there is treated as a hosted card; any other status means the server does not offer one, and every check is SKIPPED.
+**Optional feature:** servers MAY host a Server Card at \`GET <streamable-http-url>/server-card\`. A 2xx response there is a hosted card and is graded (same-origin redirects are followed); 400, 404, 405, 406 or 410 means the server does not offer one, and every check is SKIPPED. Any other status, or a redirect to another origin, fails \`sep-2127-card-schema-valid\`.
 
 **Server Implementation Requirements (for servers that host a card), from ext-server-card@28db12c9:**
 - MUST: the card validates against the v1 Server Card schema (\`$schema\`, \`name\`, \`version\`, \`description\`)
 - MUST: CORS for browser clients — \`Access-Control-Allow-Origin: *\` and \`Access-Control-Expose-Headers: ETag\` on the card response; a preflight that succeeds and allows \`GET\` and the \`Content-Type\` and \`If-None-Match\` headers
-- SHOULD: served as \`${SERVER_CARD_MEDIA_TYPE}\`; \`version\` is semver; a \`Cache-Control\` header; an \`ETag\`, and \`304 Not Modified\` for a matching \`If-None-Match\`
+- SHOULD: served as \`${SERVER_CARD_MEDIA_TYPE}\`; \`version\` is semver; caching headers (graded against the spec's example \`Cache-Control: public, max-age=3600\`); an \`ETag\`, and \`304 Not Modified\` for a matching \`If-None-Match\`
 - SHOULD NOT: the card contradicts the live server (\`server/discover\`): the transport of the remote for this endpoint, \`supportedProtocolVersions\`, and \`serverInfo\` \`version\`, \`name\` (when reverse-DNS), \`title\` and \`description\``;
 
   async run(ctx: RunContext): Promise<ConformanceCheck[]> {
@@ -376,35 +386,58 @@ export class ServerCardScenario implements ClientScenario {
       );
     };
 
-    const cardUrl = serverCardUrl(ctx.serverUrl);
+    const requestedUrl = serverCardUrl(ctx.serverUrl);
+    const fail = (reason: string, details?: Json) => {
+      add('sep-2127-card-schema-valid', false, reason, details);
+      for (const [id] of CHECKS.slice(1)) untestable(id, reason);
+      return checks;
+    };
 
     // === The card, requested the way the spec asks clients to request it ===
+    // A plain GET (no Origin) decides whether a card is hosted; same-origin
+    // redirects are followed. The CORS checks send their own GET with Origin.
     let res: Awaited<ReturnType<typeof request>>;
     let bodyText: string;
+    let cardUrl = requestedUrl;
     try {
-      res = await request(cardUrl, {
-        method: 'GET',
-        headers: { accept: SERVER_CARD_MEDIA_TYPE, origin: PROBE_ORIGIN }
-      });
-      bodyText = await res.body.text();
+      for (let hops = 0; ; hops++) {
+        res = await request(cardUrl, {
+          method: 'GET',
+          headers: { accept: SERVER_CARD_MEDIA_TYPE }
+        });
+        bodyText = await res.body.text();
+        const location = header(res.headers, 'location');
+        if (!REDIRECTS.has(res.statusCode) || !location) break;
+        const next = new URL(location, cardUrl);
+        if (next.origin !== new URL(requestedUrl).origin) {
+          return fail(
+            `GET ${cardUrl} redirects to another origin (${next.href}); redirects to another origin are not followed, so the card is graded only where this server hosts it.`,
+            { statusCode: res.statusCode, location: next.href }
+          );
+        }
+        if (hops === MAX_REDIRECTS)
+          return fail(
+            `GET ${requestedUrl} redirected more than ${MAX_REDIRECTS} times.`
+          );
+        cardUrl = next.href;
+      }
     } catch (e) {
       // The server did not answer at all, so whether it hosts a card is unknown.
-      add(
-        'sep-2127-card-schema-valid',
-        false,
-        `GET ${cardUrl} failed: ${errorText(e)}`
-      );
-      for (const [id] of CHECKS.slice(1))
-        untestable(id, `GET ${cardUrl} failed: ${errorText(e)}`);
-      return checks;
+      return fail(`GET ${cardUrl} failed: ${errorText(e)}`);
     }
 
-    // Hosting a card is optional (MAY). Only a 2xx is a hosted card; anything
-    // else (404, 405, a redirect, an auth challenge) means no card is offered.
-    if (res.statusCode < 200 || res.statusCode >= 300) {
+    // Hosting a card is optional (MAY): these mean no card is offered here
+    // (400 and 406 come from an MCP handler that owns the whole /mcp/ prefix).
+    if (NO_CARD.has(res.statusCode)) {
       const reason = `No Server Card at ${cardUrl} (HTTP ${res.statusCode}); hosting a card is optional (MAY), so the checks do not apply.`;
       for (const [id] of CHECKS) skip(id, reason);
       return checks;
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      return fail(
+        `GET ${cardUrl} answered HTTP ${res.statusCode}, which is neither a card (2xx) nor "no card" (${[...NO_CARD].join(', ')}).`,
+        { statusCode: res.statusCode }
+      );
     }
 
     // --- sep-2127-card-schema-valid (MUST) ---
@@ -460,25 +493,73 @@ export class ServerCardScenario implements ClientScenario {
       `Served as ${JSON.stringify(contentType || 'no content-type')}, not ${SERVER_CARD_MEDIA_TYPE}`
     );
 
-    // --- sep-2127-cors-allow-origin (MUST), sep-2127-cors-expose-headers (MUST): on the card response ---
-    const acao = header(res.headers, 'access-control-allow-origin');
-    add(
-      'sep-2127-cors-allow-origin',
-      acao?.trim() === '*',
-      `Access-Control-Allow-Origin is ${JSON.stringify(acao ?? null)}, not "*"`
-    );
-    const expose = tokens(header(res.headers, 'access-control-expose-headers'));
-    add(
-      'sep-2127-cors-expose-headers',
-      expose.includes('etag') || expose.includes('*'),
-      `Access-Control-Expose-Headers ${JSON.stringify(expose.join(', ') || null)} does not include ETag`
-    );
+    // --- sep-2127-cors-allow-origin (MUST), sep-2127-cors-expose-headers (MUST): a browser's GET, with Origin ---
+    // Graded where a browser fetches the card: the reserved location, following
+    // the same redirects. Under Fetch every response in a CORS request, each
+    // redirect included, needs Access-Control-Allow-Origin.
+    const corsHops: {
+      url: string;
+      res: Awaited<ReturnType<typeof request>>;
+    }[] = [];
+    let corsError: string | undefined;
+    try {
+      let url = requestedUrl;
+      for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
+        const r = await request(url, {
+          method: 'GET',
+          headers: { accept: SERVER_CARD_MEDIA_TYPE, origin: PROBE_ORIGIN }
+        });
+        await r.body.dump();
+        corsHops.push({ url, res: r });
+        const location = header(r.headers, 'location');
+        if (!REDIRECTS.has(r.statusCode) || !location) break;
+        const next = new URL(location, url);
+        if (next.origin !== new URL(requestedUrl).origin) break;
+        url = next.href;
+      }
+    } catch (e) {
+      corsError = `GET ${requestedUrl} with Origin failed: ${errorText(e)}`;
+    }
+    if (corsError || corsHops.length === 0) {
+      untestable('sep-2127-cors-allow-origin', corsError!);
+      untestable('sep-2127-cors-expose-headers', corsError!);
+    } else {
+      const final = corsHops[corsHops.length - 1].res;
+      const status =
+        final.statusCode >= 200 && final.statusCode < 300
+          ? undefined
+          : `The GET with Origin answered HTTP ${final.statusCode}`;
+      const missing = corsHops.find(
+        (h) =>
+          header(h.res.headers, 'access-control-allow-origin')?.trim() !== '*'
+      );
+      const acao = missing
+        ? header(missing.res.headers, 'access-control-allow-origin')
+        : '*';
+      add(
+        'sep-2127-cors-allow-origin',
+        !status && !missing,
+        status ??
+          `Access-Control-Allow-Origin is ${JSON.stringify(acao ?? null)}, not "*", on ${missing?.url}${corsHops.length > 1 ? ' (every response of the redirect chain needs it)' : ''}`
+      );
+      const expose = tokens(
+        header(final.headers, 'access-control-expose-headers')
+      );
+      add(
+        'sep-2127-cors-expose-headers',
+        !status && (expose.includes('etag') || expose.includes('*')),
+        status ??
+          `Access-Control-Expose-Headers ${JSON.stringify(expose.join(', ') || null)} does not include ETag`
+      );
+    }
 
     // --- Preflight: a browser sending If-None-Match always preflights (it is not a CORS-safelisted header) ---
+    // Sent to the reserved location only. A browser that follows a redirect
+    // also preflights the target; that second preflight is not graded here.
     let pre: Awaited<ReturnType<typeof request>> | undefined;
     let preError: string | undefined;
     try {
-      pre = await request(cardUrl, {
+      pre = await request(requestedUrl, {
         method: 'OPTIONS',
         headers: {
           origin: PROBE_ORIGIN,
@@ -488,7 +569,7 @@ export class ServerCardScenario implements ClientScenario {
       });
       await pre.body.dump();
     } catch (e) {
-      preError = `OPTIONS ${cardUrl} failed: ${errorText(e)}`;
+      preError = `OPTIONS ${requestedUrl} failed: ${errorText(e)}`;
     }
     if (!pre) {
       untestable('sep-2127-cors-preflight', preError!);
@@ -530,11 +611,22 @@ export class ServerCardScenario implements ClientScenario {
     }
 
     // --- sep-2127-cache-control, sep-2127-etag, sep-2127-if-none-match (SHOULD) ---
+    // The spec's sentence is "SHOULD include caching headers"; the value
+    // `public, max-age=3600` is the code block under it. Graded as that exact
+    // pair per conformance#605 ("both public and max-age=3600 should be
+    // graded"); the message says it is the spec's example.
     const cacheControl = header(res.headers, 'cache-control') ?? '';
+    const directives = cacheControl.split(',').map((d) =>
+      d
+        .trim()
+        .toLowerCase()
+        .replace(/\s*=\s*/, '=')
+    );
     add(
       'sep-2127-cache-control',
-      cacheControl.trim() !== '',
-      'The card response has no Cache-Control header'
+      directives.includes('public') && directives.includes('max-age=3600'),
+      `${cacheControl.trim() ? `Cache-Control is "${cacheControl.trim()}"` : 'The card response has no Cache-Control header'}; the spec shows \`Cache-Control: public, max-age=3600\` in a code block under "Server Card hosts SHOULD include caching headers"`,
+      { cacheControl: cacheControl.trim() || null }
     );
     const etag = header(res.headers, 'etag');
     add('sep-2127-etag', Boolean(etag), 'The card response has no ETag');
@@ -545,6 +637,7 @@ export class ServerCardScenario implements ClientScenario {
       );
     } else {
       try {
+        // Revalidated where the card is served (after same-origin redirects).
         const again = await request(cardUrl, {
           method: 'GET',
           headers: { accept: SERVER_CARD_MEDIA_TYPE, 'if-none-match': etag }
