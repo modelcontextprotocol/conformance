@@ -1,6 +1,7 @@
 import {
   SPEC_VERSION_TIMELINE,
   protocolVersionFor,
+  specVersionAtLeast,
   type SpecVersion
 } from '../types';
 import type { Connection, ConnectOptions, RunContext } from './index';
@@ -43,6 +44,35 @@ export const STATELESS_SPEC_VERSIONS: readonly SpecVersion[] =
 export const STATELESS_PROTOCOL_VERSIONS: readonly string[] = [
   ...new Set(STATELESS_SPEC_VERSIONS.map(protocolVersionFor))
 ];
+
+/**
+ * Wire `protocolVersion` strings a mock server negotiates on `initialize`:
+ * the stateful revisions from 2025-06-18 on (2025-03-26 has never been
+ * negotiable here). Derived from {@link isStatefulVersion} because the
+ * handshake only ever selects a stateful revision; a stateless one is
+ * declared per request and has nothing to negotiate in `initialize`.
+ */
+export const NEGOTIABLE_PROTOCOL_VERSIONS: readonly string[] =
+  SPEC_VERSION_TIMELINE.filter(
+    (v) => isStatefulVersion(v) && specVersionAtLeast(v, '2025-06-18')
+  ).map(protocolVersionFor);
+
+/** The newest version `initialize` can negotiate. */
+export const LATEST_NEGOTIABLE_PROTOCOL_VERSION: string =
+  NEGOTIABLE_PROTOCOL_VERSIONS[NEGOTIABLE_PROTOCOL_VERSIONS.length - 1];
+
+/**
+ * The `protocolVersion` a mock server answers `initialize` with: the one the
+ * client asked for when it is negotiable, otherwise the newest negotiable
+ * one (a server that does not support the requested version responds with
+ * another it supports, which SHOULD be its latest).
+ */
+export function negotiateProtocolVersion(requested: unknown): string {
+  return typeof requested === 'string' &&
+    NEGOTIABLE_PROTOCOL_VERSIONS.includes(requested)
+    ? requested
+    : LATEST_NEGOTIABLE_PROTOCOL_VERSION;
+}
 
 export function connectFor(
   specVersion: SpecVersion

@@ -1,12 +1,7 @@
 import type { ScenarioContext } from '../../mock-server';
 import http from 'http';
-import {
-  Scenario,
-  ScenarioUrls,
-  ConformanceCheck,
-  LATEST_SPEC_VERSION,
-  NEGOTIABLE_PROTOCOL_VERSIONS
-} from '../../types';
+import { Scenario, ScenarioUrls, ConformanceCheck } from '../../types';
+import { negotiateProtocolVersion } from '../../connection/select';
 import { clientChecks } from '../../checks/index';
 
 export class InitializeScenario implements Scenario {
@@ -127,11 +122,11 @@ export class InitializeScenario implements Scenario {
 
     this.checks.push(clientChecks.createServerInfoCheck(serverInfo));
 
-    // Echo back client's version if valid, otherwise use latest
-    const clientVersion = initializeRequest?.protocolVersion;
-    const responseVersion = NEGOTIABLE_PROTOCOL_VERSIONS.includes(clientVersion)
-      ? clientVersion
-      : LATEST_SPEC_VERSION;
+    // Echo back the client's version if negotiable, otherwise answer with
+    // the newest version that has the handshake.
+    const responseVersion = negotiateProtocolVersion(
+      initializeRequest?.protocolVersion
+    );
 
     const response = {
       jsonrpc: '2.0',

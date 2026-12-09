@@ -100,16 +100,6 @@ export function protocolVersionFor(v: SpecVersion): string {
   return v === DRAFT_SPEC_VERSION ? DRAFT_PROTOCOL_VERSION : v;
 }
 
-// Wire protocolVersion strings the mock server will negotiate on initialize.
-export const NEGOTIABLE_PROTOCOL_VERSIONS: readonly string[] = [
-  ...new Set([
-    '2025-06-18',
-    '2025-11-25',
-    LATEST_SPEC_VERSION,
-    DRAFT_PROTOCOL_VERSION
-  ])
-];
-
 /** True when `v` names a known spec version (dated or draft). */
 export function isSpecVersion(v: unknown): v is SpecVersion {
   return SPEC_VERSION_TIMELINE.includes(v as SpecVersion);

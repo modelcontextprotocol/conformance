@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { testScenarioContext } from '../../mock-server/testing';
+import {
+  DEFAULT_TEST_SPEC_VERSION,
+  testScenarioContext
+} from '../../mock-server/testing';
 import { withRequiredResultFields } from '../../mock-server';
 import { wireSchemaErrors } from '../../validation/wire-schema';
 // Stateless-lifecycle tests pin the first stateless release.
@@ -510,29 +513,29 @@ describe('sep-2322-client-request-state mock results (2026-07-28)', () => {
   });
 });
 
-describe('sep-2640 skills client mock results', () => {
-  const skillsScenarios: Array<{
-    name: string;
-    make: () => BaseHttpScenario;
-  }> = [
-    {
-      name: 'sep-2640-client-no-prefetch',
-      make: () => new SkillsNoPrefetchScenario()
-    },
-    {
-      name: 'sep-2640-client-verify-digest',
-      make: () => new SkillsVerificationScenario('digest')
-    },
-    {
-      name: 'sep-2640-client-verify-size',
-      make: () => new SkillsVerificationScenario('size')
-    },
-    {
-      name: 'sep-2640-client-verify-frontmatter',
-      make: () => new SkillsVerificationScenario('frontmatter')
-    }
-  ];
+const skillsScenarios: Array<{
+  name: string;
+  make: () => BaseHttpScenario;
+}> = [
+  {
+    name: 'sep-2640-client-no-prefetch',
+    make: () => new SkillsNoPrefetchScenario()
+  },
+  {
+    name: 'sep-2640-client-verify-digest',
+    make: () => new SkillsVerificationScenario('digest')
+  },
+  {
+    name: 'sep-2640-client-verify-size',
+    make: () => new SkillsVerificationScenario('size')
+  },
+  {
+    name: 'sep-2640-client-verify-frontmatter',
+    make: () => new SkillsVerificationScenario('frontmatter')
+  }
+];
 
+describe('sep-2640 skills client mock results', () => {
   for (const s of skillsScenarios) {
     it(`${s.name} carries the 2026-07-28-required members on skills/list and resources/read`, async () => {
       const scenario = s.make();
@@ -570,33 +573,69 @@ describe('sep-2640 skills client mock results', () => {
         await scenario.stop();
       }
     });
-
-    // The extension has no 2026-07-28 dependency, so whichever revision the
-    // run targets, the mock answers at the version the client asked for.
-    it(`${s.name} answers initialize at the requested protocol version`, async () => {
-      const scenario = s.make();
-      const { serverUrl } = await scenario.start(testScenarioContext());
-      try {
-        let id = 1;
-        for (const protocolVersion of ['2025-11-25', STATELESS]) {
-          const { status, body } = await post(serverUrl, {
-            jsonrpc: '2.0',
-            id: id++,
-            method: 'initialize',
-            params: {
-              protocolVersion,
-              capabilities: {},
-              clientInfo: { name: 'test', version: '1.0' }
-            }
-          });
-          expect(status, protocolVersion).toBe(200);
-          expect(body.result.protocolVersion, protocolVersion).toBe(
-            protocolVersion
-          );
-        }
-      } finally {
-        await scenario.stop();
-      }
-    });
   }
+});
+
+// Every BaseHttpScenario mock that serves the legacy `initialize` answers it
+// the same way, whatever revision the run targets: a stateful client gets
+// the version it asked for, and a stateless version (not negotiable through
+// initialize) is answered with the newest version that has the handshake.
+describe('initialize on the hand-rolled client-scenario mocks', () => {
+  const mocks: Array<{ name: string; make: () => BaseHttpScenario }> = [
+    {
+      name: 'http-standard-headers',
+      make: () => new HttpStandardHeadersScenario()
+    },
+    {
+      name: 'http-custom-headers',
+      make: () => new HttpCustomHeadersScenario()
+    },
+    {
+      name: 'http-invalid-tool-headers',
+      make: () => new HttpInvalidToolHeadersScenario()
+    },
+    ...skillsScenarios
+  ];
+
+  describe.each([DEFAULT_TEST_SPEC_VERSION, STATELESS])(
+    'in a %s run',
+    (runVersion) => {
+      it.each(mocks)(
+        '$name negotiates among the stateful versions',
+        async ({ make }) => {
+          const scenario = make();
+          const { serverUrl } = await scenario.start(
+            testScenarioContext(runVersion)
+          );
+          try {
+            let id = 1;
+            for (const [requested, answered] of [
+              ['2025-06-18', '2025-06-18'],
+              ['2025-11-25', '2025-11-25'],
+              [STATELESS, '2025-11-25']
+            ]) {
+              const { status, body } = await post(
+                serverUrl,
+                {
+                  jsonrpc: '2.0',
+                  id: id++,
+                  method: 'initialize',
+                  params: {
+                    protocolVersion: requested,
+                    capabilities: {},
+                    clientInfo: { name: 'test', version: '1.0' }
+                  }
+                },
+                { 'Mcp-Method': 'initialize' }
+              );
+              expect(status, requested).toBe(200);
+              expect(body.result.protocolVersion, requested).toBe(answered);
+            }
+          } finally {
+            await scenario.stop();
+          }
+        }
+      );
+    }
+  );
 });

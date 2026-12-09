@@ -4,11 +4,7 @@
  * rather than turned away by the harness.
  */
 
-import {
-  NEGOTIABLE_PROTOCOL_VERSIONS,
-  protocolVersionFor,
-  type SpecVersion
-} from '../../../types.js';
+import { negotiateProtocolVersion } from '../../../connection/select.js';
 import { withRequiredResultFields } from '../../../mock-server/index.js';
 
 /**
@@ -27,27 +23,21 @@ export function readResult(uri: unknown, text: string): unknown {
 }
 
 /**
- * The `initialize` result at the version the client asked for, when the suite
- * can speak it, and otherwise at the wire version of the run's spec version.
- * The extension has no 2026-07-28 dependency, so a reply fixed at the run's
+ * The `initialize` result at the version the client asked for, when that
+ * version has the handshake, and otherwise at the newest one that does. The
+ * extension has no 2026-07-28 dependency, so a reply fixed at the run's
  * version would turn a correct stateful client (one that asked for an older
- * negotiable version) away before it ever lists.
+ * negotiable version) away before it ever lists; and a stateless version is
+ * never the answer to `initialize`, whatever the run targets.
  */
 export function initializeResult(
   name: string,
   request: { params?: { protocolVersion?: unknown } },
-  capabilities: object,
-  specVersion: SpecVersion
+  capabilities: object
 ): object {
-  const requested = request.params?.protocolVersion;
-  const protocolVersion =
-    typeof requested === 'string' &&
-    NEGOTIABLE_PROTOCOL_VERSIONS.includes(requested)
-      ? requested
-      : protocolVersionFor(specVersion);
   return {
     resultType: 'complete',
-    protocolVersion,
+    protocolVersion: negotiateProtocolVersion(request.params?.protocolVersion),
     serverInfo: { name: `${name}-server`, version: '1.0.0' },
     capabilities
   };

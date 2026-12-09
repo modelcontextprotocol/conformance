@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   isStatefulVersion,
+  LATEST_NEGOTIABLE_PROTOCOL_VERSION,
+  NEGOTIABLE_PROTOCOL_VERSIONS,
+  negotiateProtocolVersion,
   STATELESS_PROTOCOL_VERSIONS,
   STATELESS_SPEC_VERSIONS
 } from './select';
@@ -39,6 +42,29 @@ describe('STATELESS_SPEC_VERSIONS', () => {
     );
     expect(STATELESS_PROTOCOL_VERSIONS).not.toContain(DRAFT_SPEC_VERSION);
   });
+});
+
+describe('NEGOTIABLE_PROTOCOL_VERSIONS', () => {
+  it('holds the stateful revisions from 2025-06-18 on and no stateless one', () => {
+    expect(NEGOTIABLE_PROTOCOL_VERSIONS).toEqual(['2025-06-18', '2025-11-25']);
+    for (const stateless of STATELESS_PROTOCOL_VERSIONS) {
+      expect(NEGOTIABLE_PROTOCOL_VERSIONS).not.toContain(stateless);
+    }
+    expect(LATEST_NEGOTIABLE_PROTOCOL_VERSION).toBe('2025-11-25');
+  });
+
+  it('negotiates the requested version when it has the handshake', () => {
+    for (const v of NEGOTIABLE_PROTOCOL_VERSIONS) {
+      expect(negotiateProtocolVersion(v)).toBe(v);
+    }
+  });
+
+  it.each([...STATELESS_PROTOCOL_VERSIONS, '2025-03-26', 'bogus', undefined])(
+    'answers %s with the newest negotiable version',
+    (requested) => {
+      expect(negotiateProtocolVersion(requested)).toBe('2025-11-25');
+    }
+  );
 });
 
 describe('connectStateless', () => {

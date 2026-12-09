@@ -1,9 +1,9 @@
+import { ConformanceCheck, CheckStatus } from '../types';
 import {
-  ConformanceCheck,
-  CheckStatus,
-  LATEST_SPEC_VERSION,
-  NEGOTIABLE_PROTOCOL_VERSIONS
-} from '../types';
+  LATEST_NEGOTIABLE_PROTOCOL_VERSION,
+  NEGOTIABLE_PROTOCOL_VERSIONS,
+  STATELESS_PROTOCOL_VERSIONS
+} from '../connection/select';
 
 export function createServerInfoCheck(serverInfo: {
   name: string;
@@ -30,16 +30,19 @@ export function createServerInfoCheck(serverInfo: {
 
 export function createClientInitializationCheck(
   initializeRequest: any,
-  expectedSpecVersion: string = LATEST_SPEC_VERSION
+  expectedSpecVersion: string = LATEST_NEGOTIABLE_PROTOCOL_VERSION
 ): ConformanceCheck {
   const protocolVersionSent = initializeRequest?.protocolVersion;
 
-  // Accept known valid versions OR custom expected version (for backward compatibility)
-  const validVersions = NEGOTIABLE_PROTOCOL_VERSIONS.includes(
+  // What a client may offer is wider than what `initialize` can select: it
+  // MUST send a version it supports, and that can be a stateless revision the
+  // server then answers with a stateful one. Accept any version the suite
+  // knows, or the custom expected version (for backward compatibility).
+  const validVersions = [
+    ...NEGOTIABLE_PROTOCOL_VERSIONS,
+    ...STATELESS_PROTOCOL_VERSIONS,
     expectedSpecVersion
-  )
-    ? NEGOTIABLE_PROTOCOL_VERSIONS
-    : [...NEGOTIABLE_PROTOCOL_VERSIONS, expectedSpecVersion];
+  ];
   const versionMatch = validVersions.includes(protocolVersionSent);
 
   const errors: string[] = [];

@@ -21,6 +21,7 @@ import {
   LATEST_SPEC_VERSION,
   protocolVersionFor
 } from '../../types.js';
+import { negotiateProtocolVersion } from '../../connection/select.js';
 
 /**
  * Schema-valid empty results for the standard list-shaped methods, keyed by
@@ -192,7 +193,9 @@ export abstract class BaseHttpScenario implements Scenario {
       id: request.id,
       result: {
         resultType: 'complete',
-        protocolVersion: protocolVersionFor(this.specVersion),
+        protocolVersion: negotiateProtocolVersion(
+          request.params?.protocolVersion
+        ),
         serverInfo: { name: this.name + '-server', version: '1.0.0' },
         capabilities
       }
