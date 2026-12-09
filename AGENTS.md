@@ -94,6 +94,10 @@ The emitted check IDs come from a real suite run (not a source scan), so dynamic
 # 1. Run the suite against the reference SDK, collecting checks.json files:
 node dist/index.js client --command '<sdk conformance client>' --suite all -o results
 node dist/index.js server --url '<sdk conformance server url>' --suite all -o results
+# A run with no --spec-version covers the latest release (and extensions);
+# draft-only scenarios are a second run per side:
+node dist/index.js client --command '<sdk conformance client>' --suite draft --spec-version draft -o results
+node dist/index.js server --url '<sdk conformance server url>' --suite draft --spec-version draft -o results
 # 2. Build the manifest from those results:
 npm run traceability -- --results results
 npm run traceability -- --results results --strict   # exit 1 on any untested (advisory)

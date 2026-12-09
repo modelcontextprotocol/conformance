@@ -3,6 +3,7 @@ import { DRAFT_PROTOCOL_VERSION, LATEST_SPEC_VERSION } from '../types';
 import { parseSdkSpec } from './checkout';
 import { lookupBuiltinConfig, KNOWN_SDKS } from './known-sdks';
 import { SdkConfigSchema, resolveConfigForSpec } from './config';
+import { impliedSpecVersion } from './index';
 
 describe('parseSdkSpec', () => {
   it('leaves ref undefined when omitted (resolved later via defaultRef/main)', () => {
@@ -212,6 +213,68 @@ describe('resolveConfigForSpec', () => {
       vi.doUnmock('../spec-types/draft');
       vi.resetModules();
     }
+  });
+
+  // A run that names no version targets the latest release, so it gets that
+  // release's invocation: before, go-sdk and csharp-sdk were started for the
+  // stateful era and failed every 2026-07-28 scenario of a default run.
+  it('a run with no version gets the latest release invocation', () => {
+    expect(impliedSpecVersion('server')).toBe(LATEST_SPEC_VERSION);
+    expect(impliedSpecVersion('client')).toBe(LATEST_SPEC_VERSION);
+
+    const go = resolveConfigForSpec(
+      KNOWN_SDKS['go-sdk'],
+      impliedSpecVersion('server')
+    );
+    expect(go.server?.command).not.toContain('-stateless=false');
+    const csharp = resolveConfigForSpec(
+      KNOWN_SDKS['csharp-sdk'],
+      impliedSpecVersion('server')
+    );
+    expect(csharp.server?.url).toBe('http://localhost:3000/stateless');
+  });
+
+  it('a single scenario with no version gets the invocation for the revision it runs at', () => {
+    // Removed in 2026-07-28: runs at 2025-11-25, so the stateful server.
+    expect(impliedSpecVersion('server', { scenario: 'ping' })).toBe(
+      '2025-11-25'
+    );
+    expect(impliedSpecVersion('client', { scenario: 'initialize' })).toBe(
+      '2025-11-25'
+    );
+    const go = resolveConfigForSpec(
+      KNOWN_SDKS['go-sdk'],
+      impliedSpecVersion('server', { scenario: 'ping' })
+    );
+    expect(go.server?.command).toContain('-stateless=false');
+
+    expect(impliedSpecVersion('server', { scenario: 'server-stateless' })).toBe(
+      LATEST_SPEC_VERSION
+    );
+    // The registries are per mode; an unknown name falls back to the latest.
+    expect(impliedSpecVersion('client', { scenario: 'ping' })).toBe(
+      LATEST_SPEC_VERSION
+    );
+  });
+
+  it('a named suite with no version follows the client/server command', () => {
+    expect(impliedSpecVersion('client', { suite: 'auth' })).toBe(
+      LATEST_SPEC_VERSION
+    );
+    expect(impliedSpecVersion('server', { suite: 'all' })).toBe(
+      LATEST_SPEC_VERSION
+    );
+    // The backcompat pair lives at 2025-03-26 only, so the suite runs there.
+    expect(impliedSpecVersion('client', { suite: 'backcompat' })).toBe(
+      '2025-03-26'
+    );
+    // Empty today, and an unknown suite is the child command's error.
+    expect(impliedSpecVersion('server', { suite: 'draft' })).toBe(
+      LATEST_SPEC_VERSION
+    );
+    expect(impliedSpecVersion('client', { suite: 'nope' })).toBe(
+      LATEST_SPEC_VERSION
+    );
   });
 
   it('returns the base config when no spec version is given', () => {

@@ -56,6 +56,8 @@ npx @modelcontextprotocol/conformance server \
 
 **Available server suites:** `active` (default), `all`, `pending`
 
+Without `--spec-version`, a suite run (client or server) covers the latest spec release only: the suite's scenarios that apply there, plus any extension scenarios. To test an implementation of an earlier revision, name it: `--spec-version 2025-11-25`.
+
 **Note:** Server testing requires you to manage server lifecycle (start, health-check, cleanup) yourself.
 
 ---
@@ -164,6 +166,7 @@ jobs:
 | `expected-failures` | No          | Path to YAML baseline file                      |
 | `suite`             | No          | Test suite to run                               |
 | `scenario`          | No          | Run a single scenario by name                   |
+| `spec-version`      | No          | Spec revision to target (default: the latest)   |
 | `timeout`           | No          | Timeout in ms for client tests (default: 30000) |
 | `verbose`           | No          | Show verbose output (default: false)            |
 | `node-version`      | No          | Node.js version (default: 20)                   |

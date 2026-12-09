@@ -9,7 +9,7 @@ import {
   protocolVersionFor
 } from '../types';
 import {
-  defaultSpecVersionFor,
+  resolveRunSpecVersion,
   getScenario,
   isScenarioApplicableAt
 } from '../scenarios';
@@ -137,17 +137,6 @@ function shouldSkipForSpecVersion(
   return true;
 }
 
-// When --spec-version is omitted, infer the version from the scenario's
-// declared source so each scenario gets a mock server speaking a wire it was
-// written for: the latest release when it applies there, otherwise the newest
-// revision in its window (draft-only → draft, removed → last release before).
-function resolveScenarioSpecVersion(
-  source: ScenarioSource,
-  specVersion: SpecVersion | undefined
-): SpecVersion {
-  return specVersion ?? defaultSpecVersionFor(source);
-}
-
 export async function runConformanceTest(
   clientCommand: string,
   scenarioName: string,
@@ -178,7 +167,8 @@ export async function runConformanceTest(
     return { checks: [], resultDir, skipped: true };
   }
 
-  const resolvedVersion = resolveScenarioSpecVersion(
+  const resolvedVersion = resolveRunSpecVersion(
+    scenarioName,
     scenario.source,
     specVersion
   );
@@ -364,7 +354,8 @@ export async function runInteractiveMode(
     return;
   }
 
-  const resolvedVersion = resolveScenarioSpecVersion(
+  const resolvedVersion = resolveRunSpecVersion(
+    scenarioName,
     scenario.source,
     specVersion
   );

@@ -272,9 +272,9 @@ const allClientScenariosList: ClientScenario[] = [
 
 // Scenarios that test requirements introduced in the in-progress draft spec
 // (after the latest dated release). They run via `--suite draft` (or
-// `--suite all`) and are excluded from the default `active` suite until the
-// draft is published as a dated release and they are retagged to it. Empty
-// whenever no scenario targets an unreleased requirement.
+// `--spec-version draft`) and are excluded from the default `active` suite
+// until the draft is published as a dated release and they are retagged to
+// it. Empty whenever no scenario targets an unreleased requirement.
 const draftClientScenariosList: ClientScenario[] =
   allClientScenariosList.filter(
     (scenario) =>
@@ -439,6 +439,44 @@ export function listDraftClientScenarios(): string[] {
 
 export { listMetadataScenarios };
 
+/** Suites of the `client` command (scenarios that test a client). */
+export const clientCommandSuites: Record<string, () => string[]> = {
+  all: listScenarios,
+  core: listCoreScenarios,
+  extensions: listExtensionScenarios,
+  backcompat: listBackcompatScenarios,
+  auth: listAuthScenarios,
+  metadata: listMetadataScenarios,
+  draft: listDraftScenarios,
+  'sep-835': () =>
+    listAuthScenarios().filter((name) => name.startsWith('auth/scope-'))
+};
+
+/** Suites of the `server` command (scenarios that test a server). */
+const serverCommandSuites: Record<string, () => string[]> = {
+  all: listClientScenarios,
+  active: listActiveClientScenarios,
+  // 'core' is an alias for 'active' - tier 1 requirements
+  core: listActiveClientScenarios,
+  pending: listPendingClientScenarios,
+  // Scenarios targeting requirements newer than the latest release; excluded
+  // from 'active' until that draft is published as a dated release and they
+  // are retagged to it.
+  draft: listDraftClientScenarios
+};
+
+/** Scenario names of a suite of the `client` / `server` command, if it exists. */
+export function listSuite(
+  command: 'client' | 'server',
+  suite: string
+): string[] | undefined {
+  const suites =
+    command === 'client' ? clientCommandSuites : serverCommandSuites;
+  return Object.prototype.hasOwnProperty.call(suites, suite)
+    ? suites[suite]()
+    : undefined;
+}
+
 // All valid spec versions, used by the CLI to validate --spec-version input.
 // 'extension' is intentionally excluded — extension scenarios are off-timeline
 // and selected via `--suite extensions`, not `--spec-version`.
@@ -467,11 +505,27 @@ function versionIndex(v: SpecVersion): number {
 }
 
 /**
- * The spec version a scenario runs at when `--spec-version` is omitted: the
- * latest dated release if the scenario applies there, otherwise the newest
- * revision inside its applicability window (the draft for draft-only
- * scenarios, the last release before `removedIn` for removed ones). Keeps
- * each scenario on a wire it was written for without the caller naming one.
+ * Whether a suite run that names no spec version includes a scenario. Such a
+ * run targets the latest release alone, so one invocation speaks one wire to
+ * its target: it takes the scenarios that apply at the latest release, plus
+ * extension scenarios (off the timeline; they run at the latest release's
+ * wire). Scenarios removed before the latest release, and draft-only ones,
+ * need an explicit `--spec-version`.
+ */
+export function isInDefaultRun(source: ScenarioSource): boolean {
+  return (
+    'extensionId' in source || matchesSpecVersion(source, LATEST_SPEC_VERSION)
+  );
+}
+
+/**
+ * The spec version one scenario runs at when no version is named: the latest
+ * dated release if the scenario applies there, otherwise the newest revision
+ * inside its applicability window (the draft for draft-only scenarios, the
+ * last release before `removedIn` for removed ones). This is what an
+ * explicit `--scenario <name>` without `--spec-version` uses, and the
+ * `--spec-version` that brings back a scenario {@link isInDefaultRun} leaves
+ * out of a suite run.
  */
 export function defaultSpecVersionFor(source: ScenarioSource): SpecVersion {
   if ('extensionId' in source) return LATEST_SPEC_VERSION;
@@ -482,6 +536,29 @@ export function defaultSpecVersionFor(source: ScenarioSource): SpecVersion {
     matchesSpecVersion(source, v)
   );
   return applicable[applicable.length - 1] ?? LATEST_SPEC_VERSION;
+}
+
+/**
+ * The spec version a scenario run uses: the one requested, or the scenario's
+ * own default. A suite run without `--spec-version` only holds scenarios
+ * whose default is the latest release, so the default differs from it only
+ * for a single scenario named with `--scenario`; say which revision that run
+ * uses, since no flag did.
+ */
+export function resolveRunSpecVersion(
+  scenarioName: string,
+  source: ScenarioSource,
+  requested: SpecVersion | undefined
+): SpecVersion {
+  if (requested !== undefined) return requested;
+  const version = defaultSpecVersionFor(source);
+  if (!isInDefaultRun(source)) {
+    console.error(
+      `Note: scenario '${scenarioName}' does not apply at ${LATEST_SPEC_VERSION}; ` +
+        `running it at ${version}. Pass --spec-version to choose the revision.`
+    );
+  }
+  return version;
 }
 
 // Off-timeline sources (extensions etc.) are never selected by --spec-version.
@@ -507,6 +584,85 @@ export function isScenarioApplicableAt(
   version: SpecVersion
 ): boolean {
   return matchesSpecVersion(source, version);
+}
+
+/** What a suite run with no `--spec-version` does; see {@link planDefaultRun}. */
+export interface DefaultRunPlan {
+  scenarios: string[];
+  /**
+   * Set only when the run targets a revision other than the latest release:
+   * the one revision the whole selection lives at.
+   */
+  specVersion?: SpecVersion;
+  /** Selected scenarios outside the latest release, counted by revision. */
+  outside: Map<SpecVersion, number>;
+}
+
+/**
+ * Plan a suite run that names no spec version, so the target is driven on
+ * one wire. Normally that is the latest release: the plan keeps what
+ * {@link isInDefaultRun} accepts and counts the rest in `outside`. A suite
+ * with nothing at the latest release whose scenarios all live at one other
+ * revision (`backcompat`, `draft`) is as explicit as naming that revision,
+ * so the plan runs it there. When such a suite spans several revisions the
+ * plan is empty and the caller has to ask for a `--spec-version`.
+ * `command` is the CLI command, which picks the registry the names are from.
+ */
+export function planDefaultRun(
+  selected: string[],
+  command: 'client' | 'server'
+): DefaultRunPlan {
+  const registry: ReadonlyMap<string, { source: ScenarioSource }> =
+    command === 'client' ? scenarios : clientScenarios;
+  const outside = new Map<SpecVersion, number>();
+  const kept = selected.filter((name) => {
+    const source = registry.get(name)?.source;
+    if (!source || isInDefaultRun(source)) return true;
+    const version = defaultSpecVersionFor(source);
+    outside.set(version, (outside.get(version) ?? 0) + 1);
+    return false;
+  });
+  if (kept.length === 0 && outside.size === 1) {
+    const [specVersion] = outside.keys();
+    return { scenarios: selected, specVersion, outside };
+  }
+  return { scenarios: kept, outside };
+}
+
+/**
+ * {@link planDefaultRun} for the CLI: explains on one stderr line whatever
+ * the plan did beyond running the suite as given, and throws when the suite
+ * cannot be run without a `--spec-version`.
+ */
+export function selectForDefaultRun(
+  selected: string[],
+  command: 'client' | 'server',
+  selection: string
+): Pick<DefaultRunPlan, 'scenarios' | 'specVersion'> {
+  const plan = planDefaultRun(selected, command);
+  if (plan.outside.size === 0) return plan;
+  const revisions = ALL_SPEC_VERSIONS.filter((v) => plan.outside.has(v));
+  if (plan.specVersion) {
+    console.error(
+      `Note: no --spec-version given, and nothing in the ${selection} applies at ` +
+        `${LATEST_SPEC_VERSION}; all ${selected.length} scenario(s) apply at ` +
+        `${plan.specVersion}, so this run targets ${plan.specVersion}.`
+    );
+  } else if (plan.scenarios.length === 0) {
+    throw new Error(
+      `Nothing in the ${selection} applies at ${LATEST_SPEC_VERSION}, and its scenarios ` +
+        `span more than one revision. Pass --spec-version ${revisions.join(' or ')}.`
+    );
+  } else {
+    const where = revisions.map((v) => `${plan.outside.get(v)} at ${v}`);
+    console.error(
+      `Note: no --spec-version given, so this run targets ${LATEST_SPEC_VERSION} only. ` +
+        `${selected.length - plan.scenarios.length} scenario(s) in the ${selection} do not ` +
+        `apply there and were left out (${where.join(', ')}); pass --spec-version ` +
+        `<revision> to run the suite at that revision instead.`
+    );
+  }
+  return plan;
 }
 
 export function listScenariosForSpec(version: SpecVersion): string[] {

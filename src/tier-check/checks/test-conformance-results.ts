@@ -5,10 +5,10 @@ import { join, dirname } from 'path';
 import { tmpdir } from 'os';
 import { ConformanceResult } from '../types';
 import {
-  listScenarios,
-  listActiveClientScenarios,
   listScenariosForSpec,
   listClientScenariosForSpec,
+  listSuite,
+  planDefaultRun,
   getScenarioSpecVersions
 } from '../../scenarios';
 import {
@@ -374,14 +374,32 @@ export async function checkConformance(options: {
     );
   }
 
-  const activeScenarios = new Set(listActiveClientScenarios());
-  const expectedScenarios = options.specVersion
-    ? listClientScenariosForSpec(options.specVersion).filter((s) =>
-        activeScenarios.has(s)
-      )
-    : [...activeScenarios];
+  return reconcileWithExpected(
+    parsedServer,
+    expectedUnfrozenScenarios('server', options.specVersion),
+    'server'
+  );
+}
 
-  return reconcileWithExpected(parsedServer, expectedScenarios, 'server');
+/**
+ * The scenarios a leg must report when no requirement set fixes them: what
+ * its child command selects from the suite it runs (`active` for the server
+ * leg, `all` for the client leg). With a spec version that is the suite at
+ * that revision; with none the child covers the latest release only, so the
+ * expectation follows the same plan.
+ */
+export function expectedUnfrozenScenarios(
+  leg: 'server' | 'client',
+  specVersion?: SpecVersion
+): string[] {
+  const suite = listSuite(leg, leg === 'server' ? 'active' : 'all') ?? [];
+  if (!specVersion) return planDefaultRun(suite, leg).scenarios;
+  const atVersion = new Set(
+    leg === 'server'
+      ? listClientScenariosForSpec(specVersion)
+      : listScenariosForSpec(specVersion)
+  );
+  return suite.filter((s) => atVersion.has(s));
 }
 
 /**
@@ -453,9 +471,8 @@ export async function checkClientConformance(options: {
     );
   }
 
-  const expectedScenarios = options.specVersion
-    ? listScenariosForSpec(options.specVersion)
-    : listScenarios();
-
-  return reconcileWithExpected(parsedClient, expectedScenarios);
+  return reconcileWithExpected(
+    parsedClient,
+    expectedUnfrozenScenarios('client', options.specVersion)
+  );
 }

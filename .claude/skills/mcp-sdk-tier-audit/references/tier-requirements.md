@@ -36,7 +36,7 @@ Every scenario in the conformance suite has a `specVersions` field indicating wh
 
 Date-versioned scenarios (e.g. `2025-06-18`, `2025-11-25`, `2026-07-28`) count toward tier scoring. `draft` (requirements newer than the latest dated release) and `extension` scenarios are listed separately as informational.
 
-The `--spec-version` CLI flag selects the scenarios applicable at a revision: cumulative for date versions (e.g. `--spec-version 2025-06-18` includes `2025-03-26` + `2025-06-18`) minus anything that revision removed (`2026-07-28` drops the stateful-lifecycle scenarios); `draft` adds any draft-only scenarios on top of the latest release. Extension scenarios are never selected by `--spec-version` (use `--suite extensions`).
+The `--spec-version` CLI flag selects the scenarios applicable at a revision: cumulative for date versions (e.g. `--spec-version 2025-06-18` includes `2025-03-26` + `2025-06-18`) minus anything that revision removed (`2026-07-28` drops the stateful-lifecycle scenarios); `draft` adds any draft-only scenarios on top of the latest release. Extension scenarios are never selected by `--spec-version` (use `--suite extensions`). Without `--spec-version`, a suite run covers the latest release only (its scenarios plus extension scenarios), on that release's wire.
 
 The tier-check output includes a per-version pass rate breakdown alongside the aggregate.
 

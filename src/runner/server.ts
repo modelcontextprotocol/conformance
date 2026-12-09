@@ -2,7 +2,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { ConformanceCheck, SpecVersion } from '../types';
 import {
-  defaultSpecVersionFor,
+  resolveRunSpecVersion,
   getClientScenario,
   isScenarioApplicableAt
 } from '../scenarios';
@@ -122,14 +122,14 @@ export async function runServerConformanceTest(
     };
   }
 
-  // When --spec-version is omitted, infer the version from the scenario's
-  // declared source so each scenario gets a connection speaking a wire it was
-  // written for: the latest release when it applies there, otherwise the
-  // newest revision in its window (draft-only → draft, removed → the last
-  // release before). Extension scenarios are off-timeline and run at the
-  // latest release.
-  const resolvedSpecVersion =
-    specVersion ?? defaultSpecVersionFor(scenario.source);
+  // When --spec-version is omitted the scenario runs at its own default
+  // revision (see resolveRunSpecVersion), so it gets a connection speaking a
+  // wire it was written for.
+  const resolvedSpecVersion = resolveRunSpecVersion(
+    scenarioName,
+    scenario.source,
+    specVersion
+  );
 
   console.log(
     `Running client scenario '${scenarioName}' against server: ${serverUrl}`
