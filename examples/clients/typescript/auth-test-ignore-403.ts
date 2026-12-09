@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
   auth,
   extractWWWAuthenticateParams,
@@ -11,6 +9,7 @@ import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { withOAuthRetry } from './helpers/withOAuthRetry';
 import { ConformanceOAuthProvider } from './helpers/ConformanceOAuthProvider';
 import { runAsCli } from './helpers/cliRunner';
+import { connectMcp } from './helpers/mcpSession';
 import { logger } from './helpers/logger';
 
 /**
@@ -55,32 +54,25 @@ export async function runClient(serverUrl: string): Promise<void> {
     }
   };
 
-  const client = new Client(
-    { name: 'test-auth-client-broken', version: '1.0.0' },
-    { capabilities: {} }
-  );
-
   const oauthFetch = withOAuthRetry(
     'test-auth-client-broken',
     new URL(serverUrl),
     handle401Broken
   )(fetch);
 
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
+  const session = await connectMcp(serverUrl, 'test-auth-client-broken', {
     fetch: oauthFetch
   });
-
-  await client.connect(transport);
   logger.debug('✅ Successfully connected to MCP server');
 
-  await client.listTools();
+  await session.listTools();
   logger.debug('✅ Successfully listed tools');
 
   // Call tool to trigger step-up auth
-  await client.callTool({ name: 'test-tool', arguments: {} });
+  await session.callTool('test-tool');
   logger.debug('✅ Successfully called tool');
 
-  await transport.close();
+  await session.close();
   logger.debug('✅ Connection closed successfully');
 }
 

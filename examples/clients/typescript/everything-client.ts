@@ -28,8 +28,7 @@ import type {
 import { JWT_BEARER_GRANT_TYPE } from '../../../src/scenarios/client/auth/helpers/createWorkloadJwt.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ClientConformanceContextSchema } from '../../../src/schemas/context.js';
-import { DRAFT_PROTOCOL_VERSION } from '../../../src/types.js';
-import { STATELESS_SPEC_VERSIONS } from '../../../src/connection/select.js';
+import { STATELESS_PROTOCOL_VERSIONS } from '../../../src/connection/select.js';
 import {
   auth,
   extractWWWAuthenticateParams
@@ -44,6 +43,13 @@ import { ConformanceOAuthProvider } from './helpers/ConformanceOAuthProvider.js'
 import { runClient as issValidationClient } from './auth-test-iss-validation.js';
 import { runClient as dpopClient } from './auth-test-dpop.js';
 import { logger } from './helpers/logger.js';
+import {
+  connectMcp,
+  statelessProtocolVersion,
+  statelessRequest,
+  STATELESS_META_BASE,
+  useStatelessLifecycle
+} from './helpers/mcpSession.js';
 
 /**
  * Fixed client metadata URL for CIMD conformance tests.
@@ -80,83 +86,11 @@ export function getHandler(scenarioName: string): ScenarioHandler | undefined {
 }
 
 // ============================================================================
-// Stateless requester (SEP-2575 / 2026-x lifecycle)
-//
-// Shim for the fact that the SDK Client doesn't support stateless mode yet.
-// Carry-forward handlers below pick this when the runner says the resolved
-// spec version is stateless, so the same handler exercises both lifecycles.
-// ============================================================================
-
-const PROTOCOL_VERSION = process.env.MCP_CONFORMANCE_PROTOCOL_VERSION;
-
-// Lifecycle decision: derived from the runner-provided protocol version.
-// The version→lifecycle mapping is spec knowledge a client must own; this
-// in-repo client imports the stateless version set from src/ so it cannot
-// drift from the runner's mapping.
-const USE_STATELESS_LIFECYCLE = PROTOCOL_VERSION
-  ? (STATELESS_SPEC_VERSIONS as readonly string[]).includes(PROTOCOL_VERSION)
-  : false;
-
-// Wire protocolVersion for stateless requests: the runner-resolved version
-// when available (so a dated stateless release is exercised under its own
-// identifier), the current draft otherwise.
-const STATELESS_PROTOCOL_VERSION = PROTOCOL_VERSION ?? DRAFT_PROTOCOL_VERSION;
-
-const STATELESS_META_BASE = {
-  'io.modelcontextprotocol/clientInfo': {
-    name: 'conformance-test-client',
-    version: '1.0.0'
-  },
-  'io.modelcontextprotocol/clientCapabilities': {
-    tools: {},
-    roots: {},
-    sampling: {},
-    elicitation: {}
-  }
-};
-
-let _nextStatelessId = 1;
-async function statelessRequest(
-  serverUrl: string,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<any> {
-  const _meta = {
-    'io.modelcontextprotocol/protocolVersion': STATELESS_PROTOCOL_VERSION,
-    ...STATELESS_META_BASE,
-    ...((params._meta as object | undefined) ?? {})
-  };
-  const response = await fetch(serverUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      // Servers built on the SDK's StreamableHTTPServerTransport reject
-      // requests that don't accept both JSON and SSE responses.
-      Accept: 'application/json, text/event-stream',
-      'MCP-Protocol-Version': STATELESS_PROTOCOL_VERSION
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: _nextStatelessId++,
-      method,
-      params: { ...params, _meta }
-    })
-  });
-  const body = await response.json();
-  if (body.error) {
-    throw new Error(
-      `${method} failed: ${body.error.code} ${body.error.message}`
-    );
-  }
-  return body.result;
-}
-
-// ============================================================================
 // Basic scenarios (initialize, tools_call)
 // ============================================================================
 
 async function runBasicClient(serverUrl: string): Promise<void> {
-  if (USE_STATELESS_LIFECYCLE) {
+  if (useStatelessLifecycle()) {
     logger.debug('Stateless lifecycle: calling tools/list + tools/call');
     const list = await statelessRequest(serverUrl, 'tools/list');
     logger.debug('Successfully listed tools:', JSON.stringify(list));
@@ -202,7 +136,7 @@ registerScenarios(['initialize', 'tools_call', 'tools-call'], runBasicClient);
 // so this handler stops after listing instead of reusing runBasicClient
 // (whose tools/call would get -32601 and fail the run).
 async function runListToolsOnlyClient(serverUrl: string): Promise<void> {
-  if (USE_STATELESS_LIFECYCLE) {
+  if (useStatelessLifecycle()) {
     logger.debug('Stateless lifecycle: calling tools/list');
     const list = await statelessRequest(serverUrl, 'tools/list');
     logger.debug('Successfully listed tools:', JSON.stringify(list));
@@ -245,7 +179,7 @@ const ECHO_TOOL_NAME = 'json_schema_echo';
 async function runJsonSchema2020_12PreservationClient(
   serverUrl: string
 ): Promise<void> {
-  if (USE_STATELESS_LIFECYCLE) {
+  if (useStatelessLifecycle()) {
     logger.debug(
       'Stateless lifecycle: listing tools and echoing observed schema'
     );
@@ -300,7 +234,7 @@ async function runRequestMetadataClient(serverUrl: string): Promise<void> {
 
   const meta = STATELESS_META_BASE;
 
-  let activeVersion = STATELESS_PROTOCOL_VERSION;
+  let activeVersion = statelessProtocolVersion();
 
   const sendRequestWithNegotiation = async (
     method: string,
@@ -336,7 +270,7 @@ async function runRequestMetadataClient(serverUrl: string): Promise<void> {
       const clone = response.clone();
       try {
         const errorResult = await clone.json();
-        // UnsupportedProtocolVersionError is -32022 in the draft schema.
+        // UnsupportedProtocolVersionError is -32022 (2026-07-28 onward).
         if (errorResult.error?.code === -32022) {
           logger.debug(
             'Received UnsupportedProtocolVersionError, starting negotiation...'
@@ -344,7 +278,10 @@ async function runRequestMetadataClient(serverUrl: string): Promise<void> {
           const serverSupported: string[] =
             errorResult.error.data?.supported || [];
           const clientSupported = [
-            ...new Set([STATELESS_PROTOCOL_VERSION, DRAFT_PROTOCOL_VERSION])
+            ...new Set([
+              statelessProtocolVersion(),
+              ...STATELESS_PROTOCOL_VERSIONS
+            ])
           ];
           const mutuallySupported = clientSupported.filter((v) =>
             serverSupported.includes(v)
@@ -404,11 +341,6 @@ registerScenario('request-metadata', runRequestMetadataClient);
 // ============================================================================
 
 async function runAuthClient(serverUrl: string): Promise<void> {
-  const client = new Client(
-    { name: 'test-auth-client', version: '1.0.0' },
-    { capabilities: {} }
-  );
-
   const oauthFetch = withOAuthRetry(
     'test-auth-client',
     new URL(serverUrl),
@@ -416,20 +348,18 @@ async function runAuthClient(serverUrl: string): Promise<void> {
     CIMD_CLIENT_METADATA_URL
   )(fetch);
 
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
+  const session = await connectMcp(serverUrl, 'test-auth-client', {
     fetch: oauthFetch
   });
-
-  await client.connect(transport);
   logger.debug('Successfully connected to MCP server');
 
-  await client.listTools();
+  await session.listTools();
   logger.debug('Successfully listed tools');
 
-  await client.callTool({ name: 'test-tool', arguments: {} });
+  await session.callTool('test-tool');
   logger.debug('Successfully called tool');
 
-  await transport.close();
+  await session.close();
   logger.debug('Connection closed successfully');
 }
 
@@ -459,7 +389,7 @@ registerScenarios(
     'auth/token-endpoint-auth-none',
     // Resource mismatch (client should error when PRM resource doesn't match)
     'auth/resource-mismatch',
-    // SEP-2207: Offline access / refresh token guidance (draft)
+    // SEP-2207: Offline access / refresh token guidance (2026-07-28)
     'auth/offline-access-scope',
     'auth/offline-access-not-supported',
     // SEP-2468: ISS parameter - positive scenarios (standard client is fine)
@@ -521,17 +451,12 @@ async function runAuthMigrationClient(serverUrl: string): Promise<void> {
     new URL(serverUrl),
     issuerAware401
   )(fetch);
-  const client = new Client(
-    { name: 'auth-migration-client', version: '1.0.0' },
-    { capabilities: {} }
-  );
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
+  const session = await connectMcp(serverUrl, 'auth-migration-client', {
     fetch: oauthFetch
   });
-  await client.connect(transport);
-  await client.listTools(); // phase 1: AS₁
-  await client.callTool({ name: 'test-tool', arguments: {} }); // phase 2: AS₂
-  await transport.close();
+  await session.listTools(); // phase 1: AS₁
+  await session.callTool('test-tool'); // phase 2: AS₂
+  await session.close();
 }
 
 registerScenario('auth/authorization-server-migration', runAuthMigrationClient);
@@ -646,22 +571,17 @@ export async function runClientCredentialsJwt(
     algorithm: ctx.signing_algorithm || 'ES256'
   });
 
-  const client = new Client(
-    { name: 'conformance-client-credentials-jwt', version: '1.0.0' },
-    { capabilities: {} }
+  const session = await connectMcp(
+    serverUrl,
+    'conformance-client-credentials-jwt',
+    { authProvider: provider }
   );
-
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
-    authProvider: provider
-  });
-
-  await client.connect(transport);
   logger.debug('Successfully connected with private_key_jwt auth');
 
-  await client.listTools();
+  await session.listTools();
   logger.debug('Successfully listed tools');
 
-  await transport.close();
+  await session.close();
   logger.debug('Connection closed successfully');
 }
 
@@ -683,22 +603,17 @@ export async function runClientCredentialsBasic(
     clientSecret: ctx.client_secret
   });
 
-  const client = new Client(
-    { name: 'conformance-client-credentials-basic', version: '1.0.0' },
-    { capabilities: {} }
+  const session = await connectMcp(
+    serverUrl,
+    'conformance-client-credentials-basic',
+    { authProvider: provider }
   );
-
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
-    authProvider: provider
-  });
-
-  await client.connect(transport);
   logger.debug('Successfully connected with client_secret_basic auth');
 
-  await client.listTools();
+  await session.listTools();
   logger.debug('Successfully listed tools');
 
-  await transport.close();
+  await session.close();
   logger.debug('Connection closed successfully');
 }
 
@@ -719,11 +634,6 @@ export async function runPreRegistration(serverUrl: string): Promise<void> {
   if (ctx.name !== 'auth/pre-registration') {
     throw new Error(`Expected pre-registration context, got ${ctx.name}`);
   }
-
-  const client = new Client(
-    { name: 'conformance-pre-registration', version: '1.0.0' },
-    { capabilities: {} }
-  );
 
   // Create provider with pre-registered credentials
   const provider = new ConformanceOAuthProvider(
@@ -752,17 +662,15 @@ export async function runPreRegistration(serverUrl: string): Promise<void> {
     handle401
   )(fetch);
 
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
+  const session = await connectMcp(serverUrl, 'conformance-pre-registration', {
     fetch: oauthFetch
   });
-
-  await client.connect(transport);
   logger.debug('Successfully connected with pre-registered credentials');
 
-  await client.listTools();
+  await session.listTools();
   logger.debug('Successfully listed tools');
 
-  await transport.close();
+  await session.close();
   logger.debug('Connection closed successfully');
 }
 
@@ -891,29 +799,26 @@ export async function runEnterpriseManagedAuthorization(
 
   // Step 3: Use access token to access MCP server
   logger.debug('Step 3: Accessing MCP server with access token...');
-  const client = new Client(
-    { name: 'conformance-enterprise-managed-authorization', version: '1.0.0' },
-    { capabilities: {} }
-  );
-
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
-    requestInit: {
-      headers: {
-        Authorization: `Bearer ${tokenResult.access_token}`
+  const session = await connectMcp(
+    serverUrl,
+    'conformance-enterprise-managed-authorization',
+    {
+      requestInit: {
+        headers: {
+          Authorization: `Bearer ${tokenResult.access_token}`
+        }
       }
     }
-  });
-
-  await client.connect(transport);
+  );
   logger.debug('Successfully connected to MCP server');
 
-  await client.listTools();
+  await session.listTools();
   logger.debug('Successfully listed tools');
 
-  await client.callTool({ name: 'test-tool', arguments: {} });
+  await session.callTool('test-tool');
   logger.debug('Successfully called tool');
 
-  await transport.close();
+  await session.close();
   logger.debug('Enterprise-managed authorization flow completed successfully');
 }
 
@@ -1152,22 +1057,15 @@ export async function runWifJwtBearer(serverUrl: string): Promise<void> {
 
   const provider = new WifJwtBearerProvider(ctx.valid_jwt, ctx.client_id);
 
-  const client = new Client(
-    { name: 'conformance-wif-jwt-bearer', version: '1.0.0' },
-    { capabilities: {} }
-  );
-
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
+  const session = await connectMcp(serverUrl, 'conformance-wif-jwt-bearer', {
     authProvider: provider
   });
-
-  await client.connect(transport);
   logger.debug('Successfully connected with JWT-bearer assertion');
 
-  await client.listTools();
+  await session.listTools();
   logger.debug('Successfully listed tools');
 
-  await transport.close();
+  await session.close();
   logger.debug('Connection closed successfully');
 }
 

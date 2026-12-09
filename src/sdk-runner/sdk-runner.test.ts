@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { DRAFT_PROTOCOL_VERSION, LATEST_SPEC_VERSION } from '../types';
 import { parseSdkSpec } from './checkout';
 import { lookupBuiltinConfig, KNOWN_SDKS } from './known-sdks';
 import { SdkConfigSchema, resolveConfigForSpec } from './config';
+import { impliedSpecVersion } from './index';
 
 describe('parseSdkSpec', () => {
   it('leaves ref undefined when omitted (resolved later via defaultRef/main)', () => {
@@ -167,9 +169,112 @@ describe('resolveConfigForSpec', () => {
       server: { command: 'x', url: 'http://localhost:3000' },
       specOverrides: { draft: { server: { command: 'y' } } }
     };
-    expect(() => SdkConfigSchema.parse(bad)).toThrow(/not a spec version/);
+    expect(() => SdkConfigSchema.parse(bad)).toThrow(
+      /not a dated spec version/
+    );
     const typo = { ...bad, specOverrides: { '2026-7-28': {} } };
-    expect(() => SdkConfigSchema.parse(typo)).toThrow(/not a spec version/);
+    expect(() => SdkConfigSchema.parse(typo)).toThrow(
+      /not a dated spec version/
+    );
+  });
+
+  it("resolves a 'draft' run through the draft's wire version", () => {
+    // The draft currently shares 2026-07-28's wire string, so a draft run
+    // reuses that revision's invocation rather than matching nothing.
+    const resolved = resolveConfigForSpec(KNOWN_SDKS['go-sdk'], 'draft');
+    expect(resolved.server?.command).toBe(
+      resolveConfigForSpec(KNOWN_SDKS['go-sdk'], DRAFT_PROTOCOL_VERSION).server
+        ?.command
+    );
+  });
+
+  it("falls back to the latest release's overlay when the draft's wire version has no entry", async () => {
+    // Once the spec repo gives the draft its own marker, the draft's wire
+    // string is no longer a dated specOverrides key. Simulate that by
+    // re-evaluating the modules against a vendored draft schema that
+    // declares one.
+    vi.resetModules();
+    vi.doMock('../spec-types/draft', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../spec-types/draft')>()),
+      LATEST_PROTOCOL_VERSION: 'DRAFT-2099-v1'
+    }));
+    try {
+      const types = await import('../types');
+      const config = await import('./config');
+      expect(types.DRAFT_PROTOCOL_VERSION).toBe('DRAFT-2099-v1');
+
+      const go = KNOWN_SDKS['go-sdk'];
+      const resolved = config.resolveConfigForSpec(go, 'draft');
+      expect(resolved.server?.command).toBe(
+        go.specOverrides?.[LATEST_SPEC_VERSION]?.server?.command
+      );
+      expect(resolved.server?.command).not.toBe(go.server?.command);
+    } finally {
+      vi.doUnmock('../spec-types/draft');
+      vi.resetModules();
+    }
+  });
+
+  // A run that names no version targets the latest release, so it gets that
+  // release's invocation: before, go-sdk and csharp-sdk were started for the
+  // stateful era and failed every 2026-07-28 scenario of a default run.
+  it('a run with no version gets the latest release invocation', () => {
+    expect(impliedSpecVersion('server')).toBe(LATEST_SPEC_VERSION);
+    expect(impliedSpecVersion('client')).toBe(LATEST_SPEC_VERSION);
+
+    const go = resolveConfigForSpec(
+      KNOWN_SDKS['go-sdk'],
+      impliedSpecVersion('server')
+    );
+    expect(go.server?.command).not.toContain('-stateless=false');
+    const csharp = resolveConfigForSpec(
+      KNOWN_SDKS['csharp-sdk'],
+      impliedSpecVersion('server')
+    );
+    expect(csharp.server?.url).toBe('http://localhost:3000/stateless');
+  });
+
+  it('a single scenario with no version gets the invocation for the revision it runs at', () => {
+    // Removed in 2026-07-28: runs at 2025-11-25, so the stateful server.
+    expect(impliedSpecVersion('server', { scenario: 'ping' })).toBe(
+      '2025-11-25'
+    );
+    expect(impliedSpecVersion('client', { scenario: 'initialize' })).toBe(
+      '2025-11-25'
+    );
+    const go = resolveConfigForSpec(
+      KNOWN_SDKS['go-sdk'],
+      impliedSpecVersion('server', { scenario: 'ping' })
+    );
+    expect(go.server?.command).toContain('-stateless=false');
+
+    expect(impliedSpecVersion('server', { scenario: 'server-stateless' })).toBe(
+      LATEST_SPEC_VERSION
+    );
+    // The registries are per mode; an unknown name falls back to the latest.
+    expect(impliedSpecVersion('client', { scenario: 'ping' })).toBe(
+      LATEST_SPEC_VERSION
+    );
+  });
+
+  it('a named suite with no version follows the client/server command', () => {
+    expect(impliedSpecVersion('client', { suite: 'auth' })).toBe(
+      LATEST_SPEC_VERSION
+    );
+    expect(impliedSpecVersion('server', { suite: 'all' })).toBe(
+      LATEST_SPEC_VERSION
+    );
+    // The backcompat pair lives at 2025-03-26 only, so the suite runs there.
+    expect(impliedSpecVersion('client', { suite: 'backcompat' })).toBe(
+      '2025-03-26'
+    );
+    // Empty today, and an unknown suite is the child command's error.
+    expect(impliedSpecVersion('server', { suite: 'draft' })).toBe(
+      LATEST_SPEC_VERSION
+    );
+    expect(impliedSpecVersion('client', { suite: 'nope' })).toBe(
+      LATEST_SPEC_VERSION
+    );
   });
 
   it('returns the base config when no spec version is given', () => {
