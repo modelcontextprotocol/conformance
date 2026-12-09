@@ -38,8 +38,17 @@ import { runClient as dpopClient } from '../../../../examples/clients/typescript
 import { runClient as resourceSlashClient } from '../../../../examples/clients/typescript/auth-test-resource-slash';
 import { getHandler } from '../../../../examples/clients/typescript/everything-client';
 import { setLogLevel } from '../../../../examples/clients/typescript/helpers/logger';
-import { testScenarioContext } from '../../../mock-server/testing';
+import {
+  DEFAULT_TEST_SPEC_VERSION,
+  testScenarioContext
+} from '../../../mock-server/testing';
 import { ClientConformanceContextSchema } from '../../../schemas/context';
+import { defaultSpecVersionFor, isScenarioApplicableAt } from '../../index';
+import {
+  specVersionAtLeast,
+  type Scenario,
+  type SpecVersion
+} from '../../../types';
 
 beforeAll(() => {
   setLogLevel('error');
@@ -81,39 +90,66 @@ const knownExampleClientFailures: Record<string, string[]> = {
   'auth/metadata-var2': ['resource-parameter-matches-prm']
 };
 
-describe('Client Auth Scenarios', () => {
-  // Generate individual test for each auth scenario
-  for (const scenario of authScenariosList) {
-    test(`${scenario.name} passes`, async () => {
-      if (skipScenarios.has(scenario.name)) {
-        // TODO: skip in a native way?
-        return;
-      }
-      const clientFn = getHandler(scenario.name);
-      if (!clientFn) {
-        throw new Error(`No handler registered for scenario: ${scenario.name}`);
-      }
-      const runner = new InlineClientRunner(clientFn);
-      await runClientAgainstScenario(runner, scenario.name, {
-        allowClientError: allowClientErrorScenarios.has(scenario.name),
-        expectedFailureSlugs: knownExampleClientFailures[scenario.name]
-      });
-    });
-  }
-});
+/**
+ * Checks gated to 2026-07-28 that a passing run at that revision or later
+ * must emit as SUCCESS, so each is shown to pass and not only to fail.
+ */
+const gatedSuccessSlugs: Record<string, string[]> = {
+  'auth/metadata-default': ['sep-837-application-type-present'],
+  'auth/scope-step-up': ['sep-2350-scope-union-on-reauth']
+};
 
-describe('Client Back-compat Scenarios', () => {
-  for (const scenario of backcompatScenariosList) {
-    test(`${scenario.name} passes`, async () => {
-      const clientFn = getHandler(scenario.name);
-      if (!clientFn) {
-        throw new Error(`No handler registered for scenario: ${scenario.name}`);
-      }
-      const runner = new InlineClientRunner(clientFn);
-      await runClientAgainstScenario(runner, scenario.name);
-    });
+/**
+ * The versions a scenario's passing run is proven at: the one a run without
+ * `--spec-version` uses for it and, when the scenario also applies there (or
+ * is an off-timeline extension), the last stateful revision. That covers
+ * both wires for every scenario that spans them.
+ */
+function passVersionsFor(scenario: Scenario): SpecVersion[] {
+  const versions = [defaultSpecVersionFor(scenario.source)];
+  if (
+    !versions.includes(DEFAULT_TEST_SPEC_VERSION) &&
+    ('extensionId' in scenario.source ||
+      isScenarioApplicableAt(scenario.source, DEFAULT_TEST_SPEC_VERSION))
+  ) {
+    versions.push(DEFAULT_TEST_SPEC_VERSION);
   }
-});
+  return versions;
+}
+
+function describePassingRuns(title: string, scenarios: Scenario[]): void {
+  describe(title, () => {
+    for (const scenario of scenarios) {
+      for (const specVersion of passVersionsFor(scenario)) {
+        test(`${scenario.name} passes at ${specVersion}`, async () => {
+          if (skipScenarios.has(scenario.name)) {
+            // TODO: skip in a native way?
+            return;
+          }
+          const clientFn = getHandler(scenario.name);
+          if (!clientFn) {
+            throw new Error(
+              `No handler registered for scenario: ${scenario.name}`
+            );
+          }
+          const runner = new InlineClientRunner(clientFn);
+          await runClientAgainstScenario(runner, scenario.name, {
+            specVersion,
+            allowClientError: allowClientErrorScenarios.has(scenario.name),
+            expectedFailureSlugs: knownExampleClientFailures[scenario.name],
+            exactFailures: true,
+            expectedSuccessSlugs: specVersionAtLeast(specVersion, '2026-07-28')
+              ? gatedSuccessSlugs[scenario.name]
+              : undefined
+          });
+        });
+      }
+    }
+  });
+}
+
+describePassingRuns('Client Auth Scenarios', authScenariosList);
+describePassingRuns('Client Back-compat Scenarios', backcompatScenariosList);
 
 describe('auth/pre-registration context', () => {
   // Authorization Server Binding: the context issuer is only usable as a
@@ -195,6 +231,7 @@ describe('Negative tests', () => {
     const runner = new InlineClientRunner(ignore403Client);
     await runClientAgainstScenario(runner, 'auth/scope-step-up', {
       specVersion: '2026-07-28',
+      exactFailures: true,
       expectedFailureSlugs: [
         'scope-step-up-escalation',
         'sep-2350-scope-union-on-reauth'
@@ -206,9 +243,23 @@ describe('Negative tests', () => {
     // The set-wise union requirement (SEP-2350) was added in 2026-07-28; a
     // client that echoes only the challenged scope fails it.
     const runner = new InlineClientRunner(echoScopeClient);
-    await runClientAgainstScenario(runner, 'auth/scope-step-up', {
-      specVersion: '2026-07-28',
-      expectedFailureSlugs: ['sep-2350-scope-union-on-reauth']
+    const checks = await runClientAgainstScenario(
+      runner,
+      'auth/scope-step-up',
+      {
+        specVersion: '2026-07-28',
+        exactFailures: true,
+        expectedFailureSlugs: ['sep-2350-scope-union-on-reauth']
+      }
+    );
+    // The client did re-authorize (so the escalation check passes); what it
+    // got wrong is the scope it asked for.
+    const union = checks.find((c) => c.id === 'sep-2350-scope-union-on-reauth');
+    expect(union?.status).toBe('WARNING');
+    expect(union?.details).toMatchObject({
+      previouslyGranted: 'mcp:basic',
+      challengedScope: 'mcp:write',
+      requestedScope: 'mcp:write'
     });
   });
 
@@ -243,6 +294,8 @@ describe('Negative tests', () => {
       runner,
       'auth/authorization-server-migration',
       {
+        specVersion: '2026-07-28',
+        exactFailures: true,
         allowClientError: true,
         expectedFailureSlugs: [
           'sep-2352-reregister-on-as-change',
@@ -259,6 +312,7 @@ describe('Negative tests', () => {
     const runner = new InlineClientRunner(noAppTypeClient);
     await runClientAgainstScenario(runner, 'auth/metadata-default', {
       specVersion: '2026-07-28',
+      exactFailures: true,
       expectedFailureSlugs: ['sep-837-application-type-present']
     });
   });
@@ -287,6 +341,8 @@ describe('Negative tests', () => {
   test('client does not reject missing iss when server requires it', async () => {
     const runner = new InlineClientRunner(noIssValidationClient);
     await runClientAgainstScenario(runner, 'auth/iss-supported-missing', {
+      specVersion: '2026-07-28',
+      exactFailures: true,
       expectedFailureSlugs: ['sep-2468-client-reject-missing-iss'],
       allowClientError: true
     });
@@ -295,6 +351,8 @@ describe('Negative tests', () => {
   test('client does not reject mismatched iss', async () => {
     const runner = new InlineClientRunner(noIssValidationClient);
     await runClientAgainstScenario(runner, 'auth/iss-wrong-issuer', {
+      specVersion: '2026-07-28',
+      exactFailures: true,
       expectedFailureSlugs: ['sep-2468-client-compare-iss-supported'],
       allowClientError: true
     });
@@ -303,6 +361,8 @@ describe('Negative tests', () => {
   test('client does not reject unexpected iss', async () => {
     const runner = new InlineClientRunner(noIssValidationClient);
     await runClientAgainstScenario(runner, 'auth/iss-unexpected', {
+      specVersion: '2026-07-28',
+      exactFailures: true,
       expectedFailureSlugs: ['sep-2468-client-compare-iss-unadvertised'],
       allowClientError: true
     });
@@ -311,6 +371,8 @@ describe('Negative tests', () => {
   test('client normalizes iss before comparison and accepts a trailing-slash variant', async () => {
     const runner = new InlineClientRunner(issNormalizeClient);
     await runClientAgainstScenario(runner, 'auth/iss-normalized', {
+      specVersion: '2026-07-28',
+      exactFailures: true,
       expectedFailureSlugs: ['sep-2468-client-no-normalization'],
       allowClientError: true
     });
@@ -319,24 +381,15 @@ describe('Negative tests', () => {
   test('client uses AS metadata whose issuer does not match the well-known URL', async () => {
     const runner = new InlineClientRunner(noIssValidationClient);
     await runClientAgainstScenario(runner, 'auth/metadata-issuer-mismatch', {
+      specVersion: '2026-07-28',
+      exactFailures: true,
       expectedFailureSlugs: ['sep-2468-client-validate-metadata-issuer'],
       allowClientError: true
     });
   });
 });
 
-describe('Client Extension Scenarios', () => {
-  for (const scenario of extensionScenariosList) {
-    test(`${scenario.name} passes`, async () => {
-      const clientFn = getHandler(scenario.name);
-      if (!clientFn) {
-        throw new Error(`No handler registered for scenario: ${scenario.name}`);
-      }
-      const runner = new InlineClientRunner(clientFn);
-      await runClientAgainstScenario(runner, scenario.name);
-    });
-  }
-});
+describePassingRuns('Client Extension Scenarios', extensionScenariosList);
 
 // allowClientError: true because broken clients receive an error response from
 // the AS and will throw. The AS-side check is the authoritative conformance
@@ -504,6 +557,8 @@ describe('Reason-bound negative checks (#467)', () => {
       runner,
       'auth/resource-mismatch',
       {
+        specVersion: '2026-07-28',
+        exactFailures: true,
         allowClientError: true,
         expectedFailureSlugs: ['resource-mismatch-rejected']
       }

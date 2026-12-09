@@ -87,7 +87,14 @@ export class InlineClientRunner implements ClientRunner {
 }
 
 export interface RunClientOptions {
+  /** Check ids that must end FAILURE or WARNING. */
   expectedFailureSlugs?: string[];
+  /**
+   * Require the failing checks to be exactly `expectedFailureSlugs`, so a
+   * negative test cannot pass on collateral damage (e.g. a client that dies
+   * before it reaches the defect under test).
+   */
+  exactFailures?: boolean;
   /**
    * Slugs that MUST be present and SUCCESS. Use alongside expectedFailureSlugs
    * to pin that a specific check is *not* collateral damage of the injected
@@ -95,6 +102,11 @@ export interface RunClientOptions {
    * token-request-proof because it did present a valid proof).
    */
   expectedSuccessSlugs?: string[];
+  /**
+   * Whether the client itself may fail (throw / exit non-zero). Defaults to
+   * true when failures are expected, since a broken client often dies of its
+   * defect; pass `false` to require a clean client exit all the same.
+   */
   allowClientError?: boolean;
   /**
    * Spec version to run the scenario at. Defaults to the last stateful
@@ -112,7 +124,8 @@ export async function runClientAgainstScenario(
   const {
     expectedFailureSlugs = [],
     expectedSuccessSlugs = [],
-    allowClientError = false,
+    exactFailures = false,
+    allowClientError = expectedFailureSlugs.length > 0,
     specVersion
   } = options;
 
@@ -150,10 +163,10 @@ export async function runClientAgainstScenario(
     try {
       await runner.run(serverUrl);
     } catch (err) {
-      if (expectedFailureSlugs.length === 0 && !allowClientError) {
+      if (!allowClientError) {
         throw err; // Unexpected failure
       }
-      // Otherwise, expected failure or allowed error - continue to checks verification
+      // Otherwise, allowed error - continue to checks verification
     }
 
     // Get checks from the scenario
@@ -187,15 +200,19 @@ export async function runClientAgainstScenario(
         }
       }
 
-      // Verify that only the expected checks failed
       const failures = nonInfoChecks.filter(
         (c) => c.status === 'FAILURE' || c.status === 'WARNING'
       );
-      const failureSlugs = failures.map((c) => c.id);
-      // Check that failureSlugs contains all expectedFailureSlugs
-      expect(failureSlugs).toEqual(
-        expect.arrayContaining(expectedFailureSlugs)
-      );
+      const failureSlugs = [...new Set(failures.map((c) => c.id))];
+      if (exactFailures) {
+        expect(failureSlugs.sort()).toEqual(
+          [...new Set(expectedFailureSlugs)].sort()
+        );
+      } else {
+        expect(failureSlugs).toEqual(
+          expect.arrayContaining(expectedFailureSlugs)
+        );
+      }
     } else {
       // Default: expect all checks to pass
       const failures = nonInfoChecks.filter((c) => c.status === 'FAILURE');
