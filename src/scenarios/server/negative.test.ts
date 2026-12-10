@@ -6,6 +6,7 @@ import path from 'path';
 import { DNSRebindingProtectionScenario } from './dns-rebinding';
 import { ResourcesNotFoundErrorScenario } from './resources';
 import { CachingScenario } from './caching';
+import { ServerCardScenario } from './server-card';
 import { ToolsListScenario } from './tools';
 import {
   JsonSchema2020_12Scenario,
@@ -518,5 +519,228 @@ describe('Server scenario negative tests', () => {
         'SKIPPED'
       );
     });
+  });
+
+  describe('sep-2127-server-card', () => {
+    let serverProcess: ChildProcess | null = null;
+    const PORT = 3010;
+    const base = `http://localhost:${PORT}`;
+    const statusOf = (checks: { id: string; status: string }[], id: string) =>
+      checks.find((c) => c.id === id)?.status;
+    const run = (url: string) =>
+      new ServerCardScenario().run(testContext(url, DRAFT_PROTOCOL_VERSION));
+
+    beforeAll(async () => {
+      serverProcess = await startServer(
+        path.join(
+          process.cwd(),
+          'examples/servers/typescript/sep-2127-server-card-fixture.ts'
+        ),
+        PORT
+      );
+    }, 35000);
+
+    afterAll(async () => {
+      await stopServer(serverProcess);
+    });
+
+    it('passes every check against a correct card that agrees with server/discover', async () => {
+      const checks = await run(`${base}/good/mcp`);
+      expect(checks.length).toBe(17);
+      for (const c of checks)
+        expect([c.id, c.status]).toEqual([c.id, 'SUCCESS']);
+      expect(takeWireViolations().violations).toEqual([]);
+    }, 15000);
+
+    it('passes every check with a trailing slash on the server URL', async () => {
+      const checks = await run(`${base}/good/mcp/`);
+      expect(checks.length).toBe(17);
+      for (const c of checks)
+        expect([c.id, c.status]).toEqual([c.id, 'SUCCESS']);
+      takeWireViolations();
+    }, 15000);
+
+    it('fails an HTML page at the card location instead of skipping it', async () => {
+      const checks = await run(`${base}/html/mcp`);
+      expect(statusOf(checks, 'sep-2127-card-schema-valid')).toBe('FAILURE');
+      expect(statusOf(checks, 'sep-2127-card-media-type')).toBe('WARNING');
+      for (const id of [
+        'sep-2127-cors-allow-origin',
+        'sep-2127-cors-expose-headers',
+        'sep-2127-cors-preflight',
+        'sep-2127-cors-allow-methods',
+        'sep-2127-cors-allow-headers'
+      ]) {
+        expect(statusOf(checks, id)).toBe('FAILURE');
+      }
+      expect(statusOf(checks, 'sep-2127-cache-control')).toBe('WARNING');
+      expect(checks.some((c) => c.status === 'SKIPPED')).toBe(false);
+      takeWireViolations();
+    }, 15000);
+
+    it('warns on every field where the card contradicts server/discover', async () => {
+      const checks = await run(`${base}/contradict/mcp`);
+      for (const id of [
+        'sep-2127-card-schema-valid',
+        'sep-2127-cors-allow-origin',
+        'sep-2127-cors-preflight',
+        'sep-2127-cors-allow-methods',
+        'sep-2127-cors-allow-headers',
+        'sep-2127-if-none-match'
+      ]) {
+        expect(statusOf(checks, id)).toBe('SUCCESS');
+      }
+      for (const id of [
+        'sep-2127-consistent-transport',
+        'sep-2127-consistent-protocol-version',
+        'sep-2127-consistent-version',
+        'sep-2127-consistent-name',
+        'sep-2127-consistent-title',
+        'sep-2127-consistent-description'
+      ]) {
+        expect(statusOf(checks, id)).toBe('WARNING');
+      }
+      // The fixture's server/discover is wire-valid: only the card is wrong.
+      expect(takeWireViolations().violations).toEqual([]);
+    }, 15000);
+
+    it('warns unless Cache-Control has both public and max-age=3600, naming what it got', async () => {
+      for (const [p, got] of [
+        ['cache', 'max-age=600'],
+        ['cachepub', 'public, max-age=600'],
+        ['cacheage', 'max-age=3600']
+      ] as const) {
+        const checks = await run(`${base}/${p}/mcp`);
+        const cache = checks.find((c) => c.id === 'sep-2127-cache-control');
+        expect([p, cache?.status]).toEqual([p, 'WARNING']);
+        expect(cache?.errorMessage).toContain(`"${got}"`);
+        expect(cache?.errorMessage).toContain('public, max-age=3600');
+        for (const c of checks.filter((c) => c.id !== 'sep-2127-cache-control'))
+          expect([p, c.id, c.status]).toEqual([p, c.id, 'SUCCESS']);
+      }
+      takeWireViolations();
+    }, 30000);
+
+    it('accepts public and max-age=3600 in any case, among other directives', async () => {
+      const checks = await run(`${base}/cachemixed/mcp`);
+      for (const c of checks)
+        expect([c.id, c.status]).toEqual([c.id, 'SUCCESS']);
+      takeWireViolations();
+    }, 15000);
+
+    it('skips, not fails, when a no-card server rejects the probe Origin', async () => {
+      const checks = await run(`${base}/originguard/mcp`);
+      expect(checks.length).toBe(17);
+      expect(checks.every((c) => c.status === 'SKIPPED')).toBe(true);
+    }, 15000);
+
+    it('follows a same-origin redirect and grades the card it reaches', async () => {
+      const checks = await run(`${base}/redirect/mcp`);
+      for (const id of [
+        'sep-2127-card-schema-valid',
+        'sep-2127-card-media-type',
+        'sep-2127-cors-allow-origin',
+        'sep-2127-cors-expose-headers',
+        'sep-2127-cors-preflight',
+        'sep-2127-cache-control',
+        'sep-2127-etag',
+        'sep-2127-if-none-match'
+      ]) {
+        expect([id, statusOf(checks, id)]).toEqual([id, 'SUCCESS']);
+      }
+      takeWireViolations();
+    }, 15000);
+
+    it('grades CORS at the reserved location: a redirect without CORS fails it', async () => {
+      const checks = await run(`${base}/redirectnocors/mcp`);
+      expect(statusOf(checks, 'sep-2127-card-schema-valid')).toBe('SUCCESS');
+      expect(statusOf(checks, 'sep-2127-cors-allow-origin')).toBe('FAILURE');
+      expect(statusOf(checks, 'sep-2127-cors-preflight')).toBe('FAILURE');
+      takeWireViolations();
+    }, 15000);
+
+    it('fails the GET CORS checks when a card rejects a foreign Origin, naming the status', async () => {
+      const checks = await run(`${base}/origin403/mcp`);
+      expect(statusOf(checks, 'sep-2127-card-schema-valid')).toBe('SUCCESS');
+      for (const id of [
+        'sep-2127-cors-allow-origin',
+        'sep-2127-cors-expose-headers'
+      ]) {
+        const c = checks.find((x) => x.id === id);
+        expect([id, c?.status]).toEqual([id, 'FAILURE']);
+        expect(c?.errorMessage).toMatch(
+          /^The GET with Origin answered HTTP 403/
+        );
+      }
+      takeWireViolations();
+    }, 15000);
+
+    it('reads the CORS headers from the GET that carries an Origin', async () => {
+      const checks = await run(`${base}/corswithorigin/mcp`);
+      for (const c of checks)
+        expect([c.id, c.status]).toEqual([c.id, 'SUCCESS']);
+      takeWireViolations();
+    }, 15000);
+
+    it('fails a redirect to another origin, saying it is not followed', async () => {
+      const checks = await run(`${base}/xredirect/mcp`);
+      const schema = checks.find((c) => c.id === 'sep-2127-card-schema-valid');
+      expect(schema?.status).toBe('FAILURE');
+      expect(schema?.errorMessage).toContain('another origin');
+      expect(schema?.errorMessage).toContain('not followed');
+      expect(checks.some((c) => c.status === 'SKIPPED')).toBe(false);
+      expect(checks.some((c) => c.status === 'SUCCESS')).toBe(false);
+    }, 15000);
+
+    it('skips every check when the card path answers "no card" (400, 404, 405, 406, 410)', async () => {
+      for (const p of [
+        'none',
+        'nomethod',
+        'badrequest',
+        'notacceptable',
+        'gone'
+      ]) {
+        const checks = await run(`${base}/${p}/mcp`);
+        expect(checks.length).toBe(17);
+        expect(checks.every((c) => c.status === 'SKIPPED')).toBe(true);
+      }
+    }, 15000);
+
+    it('fails on any other status at the card location, naming it', async () => {
+      for (const [p, code] of [
+        ['auth', 401],
+        ['forbidden', 403],
+        ['proxyauth', 407],
+        ['ratelimit', 429],
+        ['broken', 500]
+      ] as const) {
+        const checks = await run(`${base}/${p}/mcp`);
+        expect(checks.length).toBe(17);
+        const schema = checks.find(
+          (c) => c.id === 'sep-2127-card-schema-valid'
+        );
+        expect(schema?.status).toBe('FAILURE');
+        expect(schema?.errorMessage).toContain(`HTTP ${code}`);
+        expect(schema?.errorMessage).toContain('neither a card');
+        expect(checks.some((c) => c.status === 'SKIPPED')).toBe(false);
+        expect(checks.some((c) => c.status === 'SUCCESS')).toBe(false);
+      }
+    }, 15000);
+
+    it('fails, rather than throws, when nothing answers', async () => {
+      // A port the OS just handed out and we closed: nothing listens on it.
+      // `localhost` makes undici try ::1 and 127.0.0.1, whose AggregateError
+      // has an empty message; the check must still name the cause.
+      const probe = createServer();
+      await new Promise<void>((r) => probe.listen(0, r));
+      const freePort = (probe.address() as AddressInfo).port;
+      await new Promise<void>((r) => probe.close(() => r()));
+
+      const checks = await run(`http://localhost:${freePort}/mcp`);
+      expect(checks.length).toBe(17);
+      const schema = checks.find((c) => c.id === 'sep-2127-card-schema-valid');
+      expect(schema?.status).toBe('FAILURE');
+      expect(schema?.errorMessage).toMatch(/failed: \S/);
+    }, 15000);
   });
 });
