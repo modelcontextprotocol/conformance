@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createServerFor } from './select';
 import { createServerStateful } from './stateful';
 import {
@@ -236,6 +236,64 @@ describe('createServerFor', () => {
 });
 
 describe('createServerStateless', () => {
+  it('redacts malformed JSON from the response and parser logs', async () => {
+    const srv = await createServerStateless({}, STATELESS, {
+      redactWirePayloads: true,
+      mountRoutes: (app) => {
+        app.set('env', 'development');
+      }
+    });
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const marker = 'opaque-file-request-state';
+      const res = await fetch(srv.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: 'x' + marker
+      });
+      expect(res.status).toBe(400);
+      const body = await res.text();
+      expect(body).not.toContain(marker);
+      expect(JSON.parse(body)).toEqual({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: 'Could not process the request body.' }
+      });
+      expect(logError).not.toHaveBeenCalled();
+    } finally {
+      logError.mockRestore();
+      await srv.close();
+    }
+  });
+
+  it('redacts unexpected handler errors when wire redaction is enabled', async () => {
+    const srv = await createServerStateless(
+      {
+        'tools/list': () => {
+          throw new Error('opaque-file-request-state');
+        }
+      },
+      STATELESS,
+      { redactWirePayloads: true }
+    );
+    try {
+      const { status, body } = await post(
+        srv.url,
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/list',
+          params: { _meta: meta }
+        },
+        headers
+      );
+      expect(status).toBe(500);
+      expect(body.error).toEqual({ code: -32603, message: 'Internal error.' });
+    } finally {
+      await srv.close();
+    }
+  });
+
   it('rejects requests missing the version header', async () => {
     const srv = await createServerStateless({});
     try {

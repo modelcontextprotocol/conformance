@@ -5,7 +5,9 @@
  */
 import http from 'http';
 import type { AddressInfo } from 'net';
-import { afterEach, beforeEach, describe, test, expect } from 'vitest';
+import { afterEach, beforeEach, describe, test, expect, vi } from 'vitest';
+import { startFileUploadsServer } from '../../examples/servers/typescript/file-uploads-server';
+import { createServerStateless } from '../mock-server';
 import { runServerConformanceTest } from './server';
 import { DRAFT_SPEC_VERSION, LATEST_SPEC_VERSION } from '../types';
 
@@ -191,4 +193,42 @@ describe('runServerConformanceTest wire selection for stateless-era scenarios', 
       'io.modelcontextprotocol/tasks': {}
     });
   }, 30000);
+});
+
+test('cancels the pending MCP request at the File Uploads scenario deadline', async () => {
+  const cancelled = vi.fn();
+  const fixture = await startFileUploadsServer(
+    {},
+    (handlers, version, options) =>
+      createServerStateless(handlers, version, {
+        ...options,
+        mountRoutes(app) {
+          app.post('/mcp', (req, res, next) => {
+            const delay = req.get('Mcp-Method') === 'tools/call' ? 1200 : 300;
+            const timer = setTimeout(next, delay);
+            res.once('close', () => {
+              clearTimeout(timer);
+              if (!res.writableEnded) cancelled();
+            });
+          });
+          options?.mountRoutes?.(app);
+        }
+      })
+  );
+  try {
+    const { checks } = await runServerConformanceTest(
+      fixture.url,
+      'file-uploads-server-download',
+      undefined,
+      undefined,
+      false,
+      1500
+    );
+    expect(checks).toContainEqual(
+      expect.objectContaining({ id: 'scenario-timeout', status: 'FAILURE' })
+    );
+    await expect.poll(() => cancelled.mock.calls.length).toBe(1);
+  } finally {
+    await fixture.close();
+  }
 });
