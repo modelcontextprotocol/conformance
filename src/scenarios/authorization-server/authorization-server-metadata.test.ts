@@ -42,7 +42,7 @@ describe('AuthorizationServerMetadataEndpointScenario', () => {
 
     const checks = await scenario.run(OPTIONS, details);
 
-    expect(checks).toHaveLength(2);
+    expect(checks).toHaveLength(3);
 
     const check = checks[0];
     expect(check.status).toBe('SUCCESS');
@@ -73,7 +73,7 @@ describe('AuthorizationServerMetadataEndpointScenario', () => {
 
     const checks = await scenario.run(OPTIONS, details);
 
-    expect(checks).toHaveLength(2);
+    expect(checks).toHaveLength(3);
 
     const check = checks[0];
     expect(check.status).toBe('FAILURE');
@@ -89,7 +89,7 @@ describe('AuthorizationServerMetadataEndpointScenario', () => {
 
     const checks = await scenario.run(OPTIONS, details);
 
-    expect(checks).toHaveLength(2);
+    expect(checks).toHaveLength(3);
 
     const check = checks[0];
     expect(check.status).toBe('FAILURE');
@@ -105,7 +105,7 @@ describe('AuthorizationServerMetadataEndpointScenario', () => {
 
     const checks = await scenario.run(OPTIONS, details);
 
-    expect(checks).toHaveLength(2);
+    expect(checks).toHaveLength(3);
 
     const metadataCheck = checks[0];
     expect(metadataCheck.status).toBe('SUCCESS');
@@ -125,7 +125,7 @@ describe('AuthorizationServerMetadataEndpointScenario', () => {
 
     const checks = await scenario.run(OPTIONS, details);
 
-    expect(checks).toHaveLength(2);
+    expect(checks).toHaveLength(3);
 
     const metadataCheck = checks[0];
     expect(metadataCheck.status).toBe('SUCCESS');
@@ -148,7 +148,7 @@ describe('AuthorizationServerMetadataEndpointScenario', () => {
 
     const checks = await scenario.run(OPTIONS, details);
 
-    expect(checks).toHaveLength(2);
+    expect(checks).toHaveLength(3);
 
     const metadataCheck = checks[0];
     expect(metadataCheck.status).toBe('SUCCESS');
@@ -161,6 +161,119 @@ describe('AuthorizationServerMetadataEndpointScenario', () => {
       'client_id_metadata_document_supported'
     );
     expect(cimdCheck.errorMessage).toContain('false');
+  });
+});
+
+describe('AuthorizationServerMetadataEndpointScenario endpoints-https check (#626)', () => {
+  function httpsCheck(
+    checks: Awaited<
+      ReturnType<AuthorizationServerMetadataEndpointScenario['run']>
+    >
+  ) {
+    const check = checks.find(
+      (c) => c.id === 'authorization-server-endpoints-https'
+    );
+    expect(check).toBeDefined();
+    return check!;
+  }
+
+  it('returns SUCCESS when issuer and every listed endpoint use https', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    mockMetadataResponse({
+      ...validMetadata,
+      registration_endpoint: `${SERVER_URL}/register`,
+      jwks_uri: `${SERVER_URL}/jwks`,
+      revocation_endpoint: `${SERVER_URL}/revoke`,
+      introspection_endpoint: `${SERVER_URL}/introspect`,
+      pushed_authorization_request_endpoint: `${SERVER_URL}/par`,
+      userinfo_endpoint: `${SERVER_URL}/userinfo`
+    });
+
+    const check = httpsCheck(await scenario.run(OPTIONS, details));
+
+    expect(check.status).toBe('SUCCESS');
+    expect(check.errorMessage).toBeUndefined();
+    expect(check.source).toEqual({ introducedIn: '2025-06-18' });
+  });
+
+  it('returns FAILURE when a required endpoint uses http', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    mockMetadataResponse({
+      ...validMetadata,
+      token_endpoint: 'http://example.com/token'
+    });
+
+    const check = httpsCheck(await scenario.run(OPTIONS, details));
+
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain('token_endpoint');
+    expect(check.errorMessage).toContain('http://example.com/token');
+  });
+
+  it('returns FAILURE for http on a loopback host and names the baseline escape hatch', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    mockMetadataResponse({
+      ...validMetadata,
+      issuer: 'http://localhost:8080',
+      authorization_endpoint: 'http://localhost:8080/auth',
+      token_endpoint: 'http://127.0.0.1:8080/token',
+      jwks_uri: 'http://[::1]:8080/jwks'
+    });
+
+    const check = httpsCheck(await scenario.run(OPTIONS, details));
+
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain('loopback');
+    expect(check.errorMessage).toContain('baseline');
+    expect(check.errorMessage).toContain('issuer');
+    expect(check.errorMessage).toContain('jwks_uri');
+  });
+
+  it('returns FAILURE when an optional listed endpoint uses http', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    mockMetadataResponse({
+      ...validMetadata,
+      userinfo_endpoint: 'http://example.com/userinfo'
+    });
+
+    const check = httpsCheck(await scenario.run(OPTIONS, details));
+
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain('userinfo_endpoint');
+  });
+
+  it('returns FAILURE for a relative or non-string listed endpoint', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    mockMetadataResponse({
+      ...validMetadata,
+      registration_endpoint: '/register',
+      revocation_endpoint: 42
+    });
+
+    const check = httpsCheck(await scenario.run(OPTIONS, details));
+
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain('registration_endpoint');
+    expect(check.errorMessage).toContain('revocation_endpoint');
+  });
+
+  it('lists every violating field in one failure', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    mockMetadataResponse({
+      ...validMetadata,
+      authorization_endpoint: 'http://example.com/auth',
+      introspection_endpoint: 'ftp://example.com/introspect',
+      pushed_authorization_request_endpoint: 'not a url'
+    });
+
+    const check = httpsCheck(await scenario.run(OPTIONS, details));
+
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain('authorization_endpoint');
+    expect(check.errorMessage).toContain('introspection_endpoint');
+    expect(check.errorMessage).toContain(
+      'pushed_authorization_request_endpoint'
+    );
   });
 });
 
