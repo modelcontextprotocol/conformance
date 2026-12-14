@@ -139,10 +139,10 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
    * 8414 metadata is served the discovery document would otherwise never be
    * examined (issue #612).
    *
-   * A URL serves a discovery document when it returns 200 with a JSON object
-   * that has an issuer member. A served document FAILS if its issuer does not
-   * match the server URL (OpenID Connect Discovery 1.0 section 4.3) or if
-   * code_challenge_methods_supported is not an array. Only presence is
+   * A URL serves a discovery document when it returns 200 with a JSON object.
+   * A served document FAILS if it has no issuer (REQUIRED by OpenID Connect
+   * Discovery 1.0 section 3), if its issuer does not match the server URL
+   * (section 4.3), or if code_challenge_methods_supported is not an array. Only presence is
    * required here, not S256. OpenID Connect Discovery is optional when RFC
    * 8414 metadata is served, so when no URL serves a document the check is
    * SKIPPED, with what each URL returned in details.
@@ -199,21 +199,17 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
         continue;
       }
       const doc = discoveryBody as Record<string, unknown>;
-      if (!('issuer' in doc)) {
-        checkedUrls.push({
-          url,
-          result: 'status 200, JSON object has no "issuer"'
-        });
-        continue;
-      }
-
       checkedUrls.push({ url, result: 'status 200, discovery document' });
       documents.push({
         url,
         issuer: doc.issuer,
         code_challenge_methods_supported: doc.code_challenge_methods_supported
       });
-      if (doc.issuer !== serverUrl) {
+      if (!('issuer' in doc)) {
+        errors.push(
+          `OpenID Connect Discovery document at ${url} does not include "issuer"`
+        );
+      } else if (doc.issuer !== serverUrl) {
         errors.push(
           `OpenID Connect Discovery document at ${url} has issuer ${JSON.stringify(doc.issuer)}, expected ${JSON.stringify(serverUrl)}`
         );

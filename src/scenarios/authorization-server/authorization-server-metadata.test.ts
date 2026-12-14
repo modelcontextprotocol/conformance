@@ -298,9 +298,7 @@ describe('AuthorizationServerMetadataEndpointScenario openid-configuration-pkce 
       [`${SERVER_URL}/.well-known/oauth-authorization-server/auth`]:
         jsonResponse(200, { ...validMetadata, issuer: pathedUrl }),
       [`${SERVER_URL}/.well-known/openid-configuration/auth`]: notJson,
-      [`${pathedUrl}/.well-known/openid-configuration`]: jsonResponse(200, {
-        hello: 'world'
-      })
+      [`${pathedUrl}/.well-known/openid-configuration`]: jsonResponse(404)
     });
 
     const checks = await scenario.run({ ...OPTIONS, url: pathedUrl }, details);
@@ -314,8 +312,28 @@ describe('AuthorizationServerMetadataEndpointScenario openid-configuration-pkce 
       },
       {
         url: `${pathedUrl}/.well-known/openid-configuration`,
-        result: 'status 200, JSON object has no "issuer"'
+        result: 'status 404'
       }
+    ]);
+  });
+
+  it('returns FAILURE when a served JSON object has no issuer', async () => {
+    const scenario = new AuthorizationServerMetadataEndpointScenario();
+    mockPerUrl({
+      [RFC8414_URL]: jsonResponse(200, validMetadata),
+      [OIDC_URL]: jsonResponse(200, { hello: 'world' })
+    });
+
+    const checks = await scenario.run(OPTIONS, details);
+
+    const check = pkceCheck(checks);
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain(
+      `OpenID Connect Discovery document at ${OIDC_URL} does not include "issuer"`
+    );
+    expect(check.errorMessage).toContain('code_challenge_methods_supported');
+    expect(check.details!.checkedUrls).toEqual([
+      { url: OIDC_URL, result: 'status 200, discovery document' }
     ]);
   });
 
