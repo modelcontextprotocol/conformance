@@ -46,6 +46,44 @@ function mockFetchTarget(
 const findAll = (checks: ConformanceCheck[], id: string) =>
   checks.filter((c) => c.id === id);
 
+// The scenarios send their live cases over raw node http (not fetch), so
+// those are driven against a real local server rather than a fetch mock.
+async function startBareServer(
+  handler: (
+    body: any,
+    headers: Record<string, string | string[] | undefined>
+  ) => { status: number; body: object }
+): Promise<{ url: string; close: () => Promise<void> }> {
+  const http = await import('http');
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      let body: any = {};
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        // Treat unparseable bodies as empty requests.
+      }
+      const out = handler(body, req.headers);
+      res.writeHead(out.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(out.body));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    url: `http://localhost:${port}/mcp`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      })
+  };
+}
+
 describe('http-custom-header-server-validation — missing fixture policy', () => {
   test('emits untestable FAILUREs for every declared check when no x-mcp-header tool exists', async () => {
     const mockUrl = mockFetchTarget((reqBody) => {
@@ -135,41 +173,6 @@ describe('http-custom-header-server-validation — missing fixture policy', () =
 });
 
 describe('http-header-validation — zero-tools Mcp-Name cases', () => {
-  // This scenario sends its live cases over raw node http (not fetch), so it
-  // is driven against a real local server rather than a fetch mock.
-  async function startBareServer(
-    handler: (body: any) => { status: number; body: object }
-  ): Promise<{ url: string; close: () => Promise<void> }> {
-    const http = await import('http');
-    const server = http.createServer((req, res) => {
-      let raw = '';
-      req.setEncoding('utf8');
-      req.on('data', (c) => (raw += c));
-      req.on('end', () => {
-        let body: any = {};
-        try {
-          body = JSON.parse(raw);
-        } catch {
-          // Treat unparseable bodies as empty requests.
-        }
-        const out = handler(body);
-        res.writeHead(out.status, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(out.body));
-      });
-    });
-    await new Promise<void>((resolve) => server.listen(0, resolve));
-    const address = server.address();
-    const port = typeof address === 'object' && address ? address.port : 0;
-    return {
-      url: `http://localhost:${port}/mcp`,
-      close: () =>
-        new Promise<void>((resolve) => {
-          server.closeAllConnections?.();
-          server.close(() => resolve());
-        })
-    };
-  }
-
   test('emits untestable FAILUREs for the Mcp-Name cases when the server lists no tools', async () => {
     const srv = await startBareServer((body) => {
       if (body.method === 'tools/list') {
@@ -252,4 +255,78 @@ describe('http-header-validation — zero-tools Mcp-Name cases', () => {
     expect(whitespace?.status).toBe('FAILURE');
     expect(whitespace?.errorMessage).toContain('Not testable:');
   });
+});
+
+describe('SEP-2243 server scenarios: the wire version is scoped to the run', () => {
+  // A server that answers everything and records the protocol version each
+  // request declared, as "<MCP-Protocol-Version header>|<_meta value>".
+  async function startRecordingServer() {
+    const declared: string[] = [];
+    const srv = await startBareServer((body, headers) => {
+      const meta = body.params?._meta ?? {};
+      declared.push(
+        `${headers['mcp-protocol-version']}|${meta['io.modelcontextprotocol/protocolVersion']}`
+      );
+      const result =
+        body.method === 'tools/list'
+          ? {
+              tools: [
+                {
+                  name: 'lookup',
+                  inputSchema: {
+                    type: 'object',
+                    properties: {
+                      region: { type: 'string', 'x-mcp-header': 'Region' }
+                    }
+                  }
+                }
+              ]
+            }
+          : { content: [] };
+      return {
+        status: 200,
+        body: {
+          jsonrpc: '2.0',
+          id: body.id ?? null,
+          result: {
+            resultType: 'complete',
+            ttlMs: 0,
+            cacheScope: 'private',
+            ...result
+          }
+        }
+      };
+    });
+    return { ...srv, declared };
+  }
+
+  test.each([
+    ['http-header-validation', () => new HttpHeaderValidationScenario()],
+    [
+      'http-custom-header-server-validation',
+      () => new HttpCustomHeaderServerValidationScenario()
+    ]
+  ])(
+    '%s keeps overlapping runs on their own version',
+    async (_name, create) => {
+      // 2025-11-25 is outside these scenarios' window; it is used here only
+      // because its wire string differs from 2026-07-28's.
+      const a = await startRecordingServer();
+      const b = await startRecordingServer();
+      const scenario = create();
+      try {
+        await Promise.all([
+          scenario.run(testContext(a.url, '2026-07-28')),
+          scenario.run(testContext(b.url, '2025-11-25'))
+        ]);
+      } finally {
+        await Promise.all([a.close(), b.close()]);
+      }
+
+      expect(a.declared.length).toBeGreaterThan(1);
+      expect(b.declared.length).toBe(a.declared.length);
+      expect(new Set(a.declared)).toEqual(new Set(['2026-07-28|2026-07-28']));
+      expect(new Set(b.declared)).toEqual(new Set(['2025-11-25|2025-11-25']));
+    }
+  );
 });

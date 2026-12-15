@@ -78,7 +78,7 @@ export {
   createServerStateless,
   createHandlerStateless,
   validateStatelessRequest,
-  withRequiredDraftResultFields,
+  withRequiredResultFields,
   CACHEABLE_RESULT_METHODS
 } from './stateless';
 export { createServerFor, createHandlerFor } from './select';

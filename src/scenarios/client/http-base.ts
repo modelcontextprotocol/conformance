@@ -1,4 +1,7 @@
-import { withRequiredDraftResultFields } from '../../mock-server';
+import {
+  withRequiredResultFields,
+  type ScenarioContext
+} from '../../mock-server';
 /**
  * Shared HTTP test-server scaffold for client-under-test SEP-2243 scenarios.
  *
@@ -14,8 +17,11 @@ import {
   RequestListener,
   ConformanceCheck,
   ScenarioSource,
-  DRAFT_PROTOCOL_VERSION
+  SpecVersion,
+  LATEST_SPEC_VERSION,
+  protocolVersionFor
 } from '../../types.js';
+import { negotiateProtocolVersion } from '../../connection/select.js';
 
 /**
  * Schema-valid empty results for the standard list-shaped methods, keyed by
@@ -25,8 +31,8 @@ import {
  * scenario does not route still carries its required list member — a bare
  * `{}` fails schema validation and strict clients drop the connection before
  * the scenario's real checks run (#474). `tasks/list` exists only at
- * 2025-11-25 (the draft schema has no ListTasksResult); the empty member is
- * harmless on the draft wire. Non-list results (tools/call, resources/read,
+ * 2025-11-25 (the 2026-07-28 schema has no ListTasksResult); the empty member
+ * is harmless on the stateless wire. Non-list results (tools/call, resources/read,
  * prompts/get, ...) have no meaningful empty default and keep the bare
  * stamped fallback, so a route a scenario forgot surfaces instead of being
  * masked.
@@ -43,14 +49,17 @@ const EMPTY_LIST_RESULTS: ReadonlyMap<string, object> = new Map([
 export abstract class BaseHttpScenario extends HandlerScenario {
   abstract name: string;
   abstract description: string;
-  readonly source: ScenarioSource = { introducedIn: DRAFT_PROTOCOL_VERSION };
+  readonly source: ScenarioSource = { introducedIn: '2026-07-28' };
 
   protected checks: ConformanceCheck[] = [];
   protected sessionId: string = `session-${Date.now()}`;
+  /** Spec version of the current run; the mock advertises its wire version. */
+  protected specVersion: SpecVersion = LATEST_SPEC_VERSION;
 
-  handler(_getBaseUrl: () => string): RequestListener {
+  handler(_getBaseUrl: () => string, ctx: ScenarioContext): RequestListener {
     this.checks = [];
     this.sessionId = `session-${Date.now()}`;
+    this.specVersion = ctx.specVersion;
     return (req, res) => this.handleRequest(req, res);
   }
 
@@ -135,8 +144,8 @@ export abstract class BaseHttpScenario extends HandlerScenario {
     this.sendJson(res, {
       jsonrpc: '2.0',
       id: request.id,
-      result: withRequiredDraftResultFields('server/discover', {
-        supportedVersions: [DRAFT_PROTOCOL_VERSION],
+      result: withRequiredResultFields('server/discover', {
+        supportedVersions: [protocolVersionFor(this.specVersion)],
         capabilities: this.discoverCapabilities(),
         serverInfo: { name: this.name + '-server', version: '1.0.0' }
       })
@@ -153,7 +162,9 @@ export abstract class BaseHttpScenario extends HandlerScenario {
       id: request.id,
       result: {
         resultType: 'complete',
-        protocolVersion: DRAFT_PROTOCOL_VERSION,
+        protocolVersion: negotiateProtocolVersion(
+          request.params?.protocolVersion
+        ),
         serverInfo: { name: this.name + '-server', version: '1.0.0' },
         capabilities
       }
@@ -170,9 +181,9 @@ export abstract class BaseHttpScenario extends HandlerScenario {
       jsonrpc: '2.0',
       id: request.id,
       // Method-aware so cacheable methods that fall through to the generic
-      // reply still carry the ttlMs/cacheScope the draft revision requires,
+      // reply still carry the ttlMs/cacheScope the 2026-07-28 revision requires,
       // and unrouted standard list methods carry their required list member.
-      result: withRequiredDraftResultFields(
+      result: withRequiredResultFields(
         request.method,
         EMPTY_LIST_RESULTS.get(request.method) ?? {}
       )

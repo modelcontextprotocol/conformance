@@ -34,7 +34,13 @@ describe('deploy-valtown staging', () => {
     expect(oversized).toEqual([]);
 
     // JSON schema imports became generated TS modules that round-trip.
-    for (const n of ['2025-03-26', '2025-06-18', '2025-11-25', 'draft']) {
+    for (const n of [
+      '2025-03-26',
+      '2025-06-18',
+      '2025-11-25',
+      '2026-07-28',
+      'draft'
+    ]) {
       const orig = JSON.parse(
         readFileSync(join(REPO_ROOT, `src/spec-types/${n}.schema.json`), 'utf8')
       );
@@ -43,12 +49,12 @@ describe('deploy-valtown staging', () => {
       );
       expect(mod.default).toEqual(orig);
     }
-    const wire = readFileSync(
-      join(STAGE, 'src/validation/wire-schema.ts'),
+    const schemas = readFileSync(
+      join(STAGE, 'src/spec-types/schemas.ts'),
       'utf8'
     );
-    expect(wire).toContain("'../spec-types/draft.schema.json.ts'");
-    expect(wire).not.toMatch(/schema\.json';/);
+    expect(schemas).toContain("'./draft.schema.json.ts'");
+    expect(schemas).not.toMatch(/schema\.json';/);
 
     // Comment-stripped spec-type module still exports its runtime constants.
     const draft = await import(join(STAGE, 'src/spec-types/draft.ts'));

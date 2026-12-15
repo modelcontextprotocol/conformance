@@ -11,7 +11,8 @@
  */
 
 import type { ConformanceCheck, RequestListener } from '../../types';
-import { HandlerScenario, DRAFT_PROTOCOL_VERSION } from '../../types';
+import { HandlerScenario, protocolVersionFor } from '../../types';
+import type { ScenarioContext } from '../../mock-server';
 import express, { Request, Response } from 'express';
 import { randomUUID } from 'crypto';
 
@@ -72,7 +73,10 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-function createMRTRServer(checks: ConformanceCheck[]): express.Application {
+function createMRTRServer(
+  checks: ConformanceCheck[],
+  protocolVersion: string
+): express.Application {
   const app = express();
   app.use(express.json());
 
@@ -94,7 +98,7 @@ function createMRTRServer(checks: ConformanceCheck[]): express.Application {
             resultType: 'complete',
             ttlMs: 0,
             cacheScope: 'private',
-            supportedVersions: [DRAFT_PROTOCOL_VERSION],
+            supportedVersions: [protocolVersion],
             capabilities: { tools: {} },
             serverInfo: { name: 'mrtr-mock-server', version: '1.0.0' }
           }
@@ -464,15 +468,15 @@ function createMRTRServer(checks: ConformanceCheck[]): express.Application {
 
 export class MRTRClientScenario extends HandlerScenario {
   name = 'sep-2322-client-request-state';
-  readonly source = { introducedIn: DRAFT_PROTOCOL_VERSION } as const;
+  readonly source = { introducedIn: '2026-07-28' } as const;
   description =
     'Tests client MRTR behavior: requestState echo, no-state omission, and JSON-RPC id uniqueness (SEP-2322)';
   mcpPath = '/mcp';
   private checks: ConformanceCheck[] = [];
 
-  handler(_getBaseUrl: () => string): RequestListener {
+  handler(_getBaseUrl: () => string, ctx: ScenarioContext): RequestListener {
     this.checks = [];
-    return createMRTRServer(this.checks);
+    return createMRTRServer(this.checks, protocolVersionFor(ctx.specVersion));
   }
 
   getChecks(): ConformanceCheck[] {

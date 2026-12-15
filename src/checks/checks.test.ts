@@ -1,5 +1,5 @@
 import { createClientInitializationCheck } from './client';
-import { DRAFT_PROTOCOL_VERSION } from '../types';
+import { STATELESS_PROTOCOL_VERSIONS } from '../connection/select';
 
 describe('createClientInitializationCheck', () => {
   it('should return SUCCESS for a valid initialize request', () => {
@@ -69,15 +69,42 @@ describe('createClientInitializationCheck', () => {
     expect(check.errorMessage).toContain('Client version missing');
   });
 
-  it('should accept the current draft protocol version', () => {
-    const request = {
-      protocolVersion: DRAFT_PROTOCOL_VERSION,
-      clientInfo: { name: 'TestClient', version: '1.0.0' }
-    };
+  it('should accept every negotiable protocol version', () => {
+    for (const protocolVersion of ['2025-06-18', '2025-11-25']) {
+      const check = createClientInitializationCheck({
+        protocolVersion,
+        clientInfo: { name: 'TestClient', version: '1.0.0' }
+      });
+      expect(check.status, protocolVersion).toBe('SUCCESS');
+    }
+  });
 
-    const check = createClientInitializationCheck(request);
-    expect(check.status).toBe('SUCCESS');
-    expect(check.errorMessage).toBeUndefined();
+  // A client MUST send a version it supports, which may be a stateless
+  // revision: the server answers with a stateful one. Offering it is not a
+  // violation, so the check accepts it.
+  it.each(STATELESS_PROTOCOL_VERSIONS)(
+    'should accept stateless version %s as the offered version',
+    (protocolVersion) => {
+      const request = {
+        protocolVersion,
+        clientInfo: { name: 'TestClient', version: '1.0.0' }
+      };
+
+      const check = createClientInitializationCheck(request);
+      expect(check.status).toBe('SUCCESS');
+      expect(check.errorMessage).toBeUndefined();
+    }
+  );
+
+  it('names the newest negotiable version when the offer is unknown', () => {
+    const check = createClientInitializationCheck({
+      protocolVersion: 'bogus',
+      clientInfo: { name: 'TestClient', version: '1.0.0' }
+    });
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain(
+      'Version mismatch: expected 2025-11-25, got bogus'
+    );
   });
 
   it.each(['DRAFT-2025-v1', 'draft'])(

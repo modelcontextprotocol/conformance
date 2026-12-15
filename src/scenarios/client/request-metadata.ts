@@ -1,11 +1,15 @@
-import { withRequiredDraftResultFields } from '../../mock-server';
+import {
+  withRequiredResultFields,
+  type ScenarioContext
+} from '../../mock-server';
 import http from 'http';
 import {
   HandlerScenario,
   RequestListener,
   ConformanceCheck,
   CheckStatus,
-  DRAFT_PROTOCOL_VERSION
+  LATEST_SPEC_VERSION,
+  protocolVersionFor
 } from '../../types';
 
 /**
@@ -49,16 +53,19 @@ const RETRY_CHECK_ID = 'sep-2575-client-retry-supported-version';
 
 export class RequestMetadataScenario extends HandlerScenario {
   name = 'request-metadata';
-  readonly source = { introducedIn: DRAFT_PROTOCOL_VERSION } as const;
+  readonly source = { introducedIn: '2026-07-28' } as const;
   description =
     'Per-request _meta and MCP-Protocol-Version header obligations (SEP-2575)';
 
   private checks: ConformanceCheck[] = [];
   private requestsObserved = 0;
+  /** Wire protocolVersion the mock supports: the run's spec version. */
+  private protocolVersion: string = protocolVersionFor(LATEST_SPEC_VERSION);
 
-  handler(_getBaseUrl: () => string): RequestListener {
+  handler(_getBaseUrl: () => string, ctx: ScenarioContext): RequestListener {
     this.checks = [];
     this.requestsObserved = 0;
+    this.protocolVersion = protocolVersionFor(ctx.specVersion);
     return (req, res) => this.handleRequest(req, res);
   }
 
@@ -340,11 +347,11 @@ export class RequestMetadataScenario extends HandlerScenario {
             jsonrpc: '2.0',
             id: request.id ?? null,
             error: {
-              // UnsupportedProtocolVersionError per the draft schema.
+              // UnsupportedProtocolVersionError per the 2026-07-28 schema.
               code: -32022,
               message: 'Unsupported protocol version',
               data: {
-                supported: [DRAFT_PROTOCOL_VERSION],
+                supported: [this.protocolVersion],
                 requested: String(headerVersion ?? metaVersion ?? '')
               }
             }
@@ -356,8 +363,8 @@ export class RequestMetadataScenario extends HandlerScenario {
       const retryCheck = this.checks.find((c) => c.id === RETRY_CHECK_ID);
       if (retryCheck) {
         if (
-          headerVersion === DRAFT_PROTOCOL_VERSION &&
-          metaVersion === DRAFT_PROTOCOL_VERSION
+          headerVersion === this.protocolVersion &&
+          metaVersion === this.protocolVersion
         ) {
           retryCheck.status = 'SUCCESS';
         } else {
@@ -382,8 +389,8 @@ export class RequestMetadataScenario extends HandlerScenario {
           JSON.stringify({
             jsonrpc: '2.0',
             id: request.id,
-            result: withRequiredDraftResultFields(request.method, {
-              supportedVersions: [DRAFT_PROTOCOL_VERSION],
+            result: withRequiredResultFields(request.method, {
+              supportedVersions: [this.protocolVersion],
               capabilities: {},
               serverInfo: { name: 'test', version: '1.0' }
             })
@@ -404,7 +411,7 @@ export class RequestMetadataScenario extends HandlerScenario {
         JSON.stringify({
           jsonrpc: '2.0',
           id: request.id,
-          result: withRequiredDraftResultFields(request.method, result)
+          result: withRequiredResultFields(request.method, result)
         })
       );
     });

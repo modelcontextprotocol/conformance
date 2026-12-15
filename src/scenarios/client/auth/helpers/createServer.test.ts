@@ -2,16 +2,16 @@ import { describe, it, expect } from 'vitest';
 import http from 'http';
 import { createServer } from './createServer';
 import { testScenarioContext } from '../../../../mock-server/testing';
-import {
-  DRAFT_PROTOCOL_VERSION,
-  type ConformanceCheck
-} from '../../../../types';
+import type { ConformanceCheck } from '../../../../types';
+
+// Stateless-lifecycle tests pin the first stateless release.
+const STATELESS = '2026-07-28' as const;
 
 describe('auth helper createServer — stateless /mcp', () => {
   it('records a FAILURE in the scenario log when the stateless wire rejects a request', async () => {
     const checks: ConformanceCheck[] = [];
     const app = createServer(
-      testScenarioContext(DRAFT_PROTOCOL_VERSION),
+      testScenarioContext(STATELESS),
       checks,
       () => 'http://rs.test',
       () => 'http://as.test',
@@ -54,7 +54,7 @@ describe('auth helper createServer — stateless /mcp', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'mcp-protocol-version': DRAFT_PROTOCOL_VERSION
+          'mcp-protocol-version': STATELESS
         },
         body: JSON.stringify({
           jsonrpc: '2.0',
@@ -62,7 +62,7 @@ describe('auth helper createServer — stateless /mcp', () => {
           method: 'tools/list',
           params: {
             _meta: {
-              'io.modelcontextprotocol/protocolVersion': DRAFT_PROTOCOL_VERSION,
+              'io.modelcontextprotocol/protocolVersion': STATELESS,
               'io.modelcontextprotocol/clientCapabilities': {}
             }
           }

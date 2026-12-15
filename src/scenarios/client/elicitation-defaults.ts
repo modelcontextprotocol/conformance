@@ -14,7 +14,6 @@ import {
 import type { ConformanceCheck, RequestListener } from '../../types';
 import { HandlerScenario } from '../../types';
 import express, { Request, Response } from 'express';
-import { DRAFT_PROTOCOL_VERSION } from '../../types';
 import { createRequestLogger } from '../request-logger';
 import { randomUUID } from 'crypto';
 
@@ -477,7 +476,7 @@ export class ElicitationClientDefaultsScenario extends HandlerScenario {
   name = 'elicitation-sep1034-client-defaults';
   readonly source = {
     introducedIn: '2025-11-25',
-    removedIn: DRAFT_PROTOCOL_VERSION
+    removedIn: '2026-07-28'
   } as const;
   description =
     'Tests client applies default values for omitted elicitation fields (SEP-1034)';

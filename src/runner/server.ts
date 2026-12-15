@@ -1,12 +1,11 @@
 import { promises as fs } from 'fs';
 import path from 'path';
+import { ConformanceCheck, SpecVersion } from '../types';
 import {
-  ConformanceCheck,
-  SpecVersion,
-  LATEST_SPEC_VERSION,
-  DRAFT_PROTOCOL_VERSION
-} from '../types';
-import { getClientScenario, isScenarioApplicableAt } from '../scenarios';
+  resolveRunSpecVersion,
+  getClientScenario,
+  isScenarioApplicableAt
+} from '../scenarios';
 import { connectFor, type RunContext } from '../connection';
 import {
   resetWireValidation,
@@ -123,17 +122,14 @@ export async function runServerConformanceTest(
     };
   }
 
-  // When --spec-version is omitted, infer the version from the scenario's
-  // declared source so draft-only scenarios get the draft (stateless)
-  // connection rather than the stateful latest-spec default. Extension
-  // scenarios are off-timeline; today every extension in this repo lives
-  // on draft, so they fall under the same inference.
-  const resolvedSpecVersion =
-    specVersion ??
-    ('extensionId' in scenario.source ||
-    scenario.source.introducedIn === DRAFT_PROTOCOL_VERSION
-      ? DRAFT_PROTOCOL_VERSION
-      : LATEST_SPEC_VERSION);
+  // When --spec-version is omitted the scenario runs at its own default
+  // revision (see resolveRunSpecVersion), so it gets a connection speaking a
+  // wire it was written for.
+  const resolvedSpecVersion = resolveRunSpecVersion(
+    scenarioName,
+    scenario.source,
+    specVersion
+  );
 
   console.log(
     `Running client scenario '${scenarioName}' against server: ${serverUrl}`
