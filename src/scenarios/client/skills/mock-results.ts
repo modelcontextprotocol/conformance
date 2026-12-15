@@ -4,11 +4,8 @@
  * rather than turned away by the harness.
  */
 
-import {
-  DRAFT_PROTOCOL_VERSION,
-  NEGOTIABLE_PROTOCOL_VERSIONS
-} from '../../../types.js';
-import { withRequiredDraftResultFields } from '../../../mock-server/index.js';
+import { negotiateProtocolVersion } from '../../../connection/select.js';
+import { withRequiredResultFields } from '../../../mock-server/index.js';
 
 /**
  * `ListSkillsResult` is cacheable like `resources/list`, but `skills/list` is
@@ -20,32 +17,27 @@ export function skillsListResult(skills: object[]): object {
 }
 
 export function readResult(uri: unknown, text: string): unknown {
-  return withRequiredDraftResultFields('resources/read', {
+  return withRequiredResultFields('resources/read', {
     contents: [{ uri, mimeType: 'text/markdown', text }]
   });
 }
 
 /**
- * The `initialize` result at the version the client asked for, when the suite
- * can speak it. The extension has no 2026-07-28 dependency, and the runner
- * hands these scenarios' clients 2025-11-25 unless `--spec-version` says
- * otherwise, so a fixed 2026-07-28 reply would turn a correct stateful client
- * away before it ever lists.
+ * The `initialize` result at the version the client asked for, when that
+ * version has the handshake, and otherwise at the newest one that does. The
+ * extension has no 2026-07-28 dependency, so a reply fixed at the run's
+ * version would turn a correct stateful client (one that asked for an older
+ * negotiable version) away before it ever lists; and a stateless version is
+ * never the answer to `initialize`, whatever the run targets.
  */
 export function initializeResult(
   name: string,
   request: { params?: { protocolVersion?: unknown } },
   capabilities: object
 ): object {
-  const requested = request.params?.protocolVersion;
-  const protocolVersion =
-    typeof requested === 'string' &&
-    NEGOTIABLE_PROTOCOL_VERSIONS.includes(requested)
-      ? requested
-      : DRAFT_PROTOCOL_VERSION;
   return {
     resultType: 'complete',
-    protocolVersion,
+    protocolVersion: negotiateProtocolVersion(request.params?.protocolVersion),
     serverInfo: { name: `${name}-server`, version: '1.0.0' },
     capabilities
   };
