@@ -121,7 +121,7 @@ jobs:
           # Your SDK setup (pip install, npm install, etc.)
           pip install -e .
 
-      - uses: modelcontextprotocol/conformance@v0.1.10
+      - uses: modelcontextprotocol/conformance@v0.2.0
         with:
           mode: client
           command: 'python tests/conformance/client.py'
@@ -148,7 +148,7 @@ jobs:
           # Wait for server to be ready
           timeout 15 bash -c 'until curl -s http://localhost:3001/mcp; do sleep 0.5; done'
 
-      - uses: modelcontextprotocol/conformance@v0.1.10
+      - uses: modelcontextprotocol/conformance@v0.2.0
         with:
           mode: server
           url: http://localhost:3001/mcp
@@ -169,7 +169,7 @@ jobs:
 | `spec-version`      | No          | Spec revision to target (default: the latest)   |
 | `timeout`           | No          | Timeout in ms for client tests (default: 30000) |
 | `verbose`           | No          | Show verbose output (default: false)            |
-| `node-version`      | No          | Node.js version (default: 20)                   |
+| `node-version`      | No          | Node.js version (default: 22)                   |
 
 ---
 
