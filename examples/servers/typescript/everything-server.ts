@@ -1216,14 +1216,47 @@ function notifyListenStreams(
   }
 }
 
-// Configure CORS to expose Mcp-Session-Id header for browser-based clients
+// This server is not public and does not require MCP Authorization, so CORS
+// is limited to the origins the operator names in ALLOWED_ORIGINS
+// (comma-separated, e.g. "http://localhost:6274"); a wildcard would let any
+// web page read its responses (SEP-3609). With none named, no origin is
+// granted access. ALLOWED_ORIGINS=* restores the wildcard, for running this
+// server the way a public one is allowed to.
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter((origin) => origin !== '');
+
+// Expose the Mcp-Session-Id header to the browser-based clients allowed above
 app.use(
   cors({
-    origin: '*', // Allow all origins
+    origin: ALLOWED_ORIGINS.includes('*') ? '*' : ALLOWED_ORIGINS,
     exposedHeaders: ['Mcp-Session-Id'],
     allowedHeaders: ['Content-Type', 'mcp-session-id', 'last-event-id']
   })
 );
+
+// A POST whose Content-Type is missing or names a media type other than
+// application/json is rejected with 415; parameters such as charset are
+// ignored (SEP-3609).
+app.post('/mcp', (req, res, next) => {
+  const mediaType = (req.headers['content-type'] ?? '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (mediaType !== 'application/json') {
+    res.status(415).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: {
+        code: -32000,
+        message: 'Unsupported Media Type: Content-Type must be application/json'
+      }
+    });
+    return;
+  }
+  next();
+});
 
 // Protocol revisions that use the initialize/session lifecycle. The
 // per-request `_meta` and header/body validation requirements apply to

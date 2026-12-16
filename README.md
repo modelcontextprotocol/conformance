@@ -86,7 +86,7 @@ npx @modelcontextprotocol/conformance server --url <url> [--scenario <scenario>]
 
 - `--url` - URL of the server to test
 - `--scenario <scenario>` - Test scenario to run (e.g., "server-initialize"). Runs the active suite by default
-- `--suite <suite>` - Suite to run: "active" (default; excludes pending and draft-only scenarios), "all", "draft" (scenarios for requirements newer than the latest dated release — currently empty), or "pending"
+- `--suite <suite>` - Suite to run: "active" (default; excludes pending and draft-only scenarios), "all", "draft" (scenarios for requirements newer than the latest dated release), or "pending"
 - `--spec-version <version>` - Target a spec revision (see Client Testing above). When omitted, a suite run covers the latest release only: the suite's scenarios that apply to `2026-07-28`, plus any extension scenarios, at that (stateless) wire. The scenarios `2026-07-28` removed are left out, with a one-line note on stderr; pass `--spec-version 2025-11-25` to run the suite at that revision, which is also how to test a server that only implements the stateful lifecycle
 - `--requirements <revision>` - Run exactly what a spec revision requires, frozen at its release (see [Conformance Requirements](#conformance-requirements))
 - `--expected-failures <path>` - Path to YAML baseline file of known failures (see [Expected Failures](#expected-failures))
