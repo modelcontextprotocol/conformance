@@ -1,8 +1,4 @@
-import {
-  type ClientScenario,
-  type ConformanceCheck,
-  DRAFT_PROTOCOL_VERSION
-} from '../../types';
+import type { ClientScenario, ConformanceCheck } from '../../types';
 import {
   buildStandardHeaders,
   sendStatelessRequest,
@@ -440,7 +436,7 @@ function retryCheck(
 
 export class ServerScopeChallengeScenario implements ClientScenario {
   name = 'sep-2350-server-scope-challenge';
-  readonly source = { introducedIn: DRAFT_PROTOCOL_VERSION } as const;
+  readonly source = { introducedIn: '2026-07-28' } as const;
   description = `Test request-time OAuth insufficient_scope challenges (SEP-2350).
 
 **Server fixture contract:**

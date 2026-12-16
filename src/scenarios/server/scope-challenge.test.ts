@@ -4,7 +4,6 @@ import type { AddressInfo } from 'net';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { testContext } from '../../connection/testing';
-import { DRAFT_PROTOCOL_VERSION } from '../../types';
 import {
   SCOPE_CHALLENGE_FIXTURES,
   SCOPE_CHALLENGE_FULL_TOKEN,
@@ -288,7 +287,7 @@ describe('ServerScopeChallengeScenario', () => {
       serverUrl = await listen(server, endpoint);
 
       const checks = await new ServerScopeChallengeScenario().run(
-        testContext(serverUrl, DRAFT_PROTOCOL_VERSION)
+        testContext(serverUrl, '2026-07-28')
       );
 
       expect(checks).toHaveLength(16);
@@ -346,7 +345,7 @@ describe('ServerScopeChallengeScenario', () => {
       });
 
       const checks = await new ServerScopeChallengeScenario().run(
-        testContext(await listen(server), DRAFT_PROTOCOL_VERSION)
+        testContext(await listen(server), '2026-07-28')
       );
 
       const challengeChecks = checks.filter(
@@ -388,7 +387,7 @@ describe('ServerScopeChallengeScenario', () => {
     process = await startBrokenFixture(port);
 
     const checks = await new ServerScopeChallengeScenario().run(
-      testContext(`http://127.0.0.1:${port}/mcp`, DRAFT_PROTOCOL_VERSION)
+      testContext(`http://127.0.0.1:${port}/mcp`, '2026-07-28')
     );
 
     for (const id of [
