@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import express from 'express';
 import {
   createAuthServer,
   type AuthServerOptions
@@ -140,6 +141,111 @@ describe('DPoPAuthorizationServerScenario — skip conditions', () => {
       expect(statusOf(checks, id)).toBe('SKIPPED');
     }
     expect(checks.filter((c) => c.status === 'FAILURE')).toHaveLength(0);
+  });
+});
+
+interface CapturedTokenRequest {
+  authorization?: string;
+  body: Record<string, string>;
+}
+
+/**
+ * Run the scenario against the real in-process AS with a thin Express layer in
+ * front that records each token request and passes it on unchanged. The test
+ * server's `onTokenRequest` hook never runs for DPoP-proof-bearing exchanges
+ * (the DPoP validation path responds before reaching the hook), so capture
+ * happens here instead.
+ */
+async function runCapturingTokenRequests(
+  tokenEndpointAuthMethodsSupported: string[],
+  clientSecret?: string
+): Promise<{ checks: ConformanceCheck[]; requests: CapturedTokenRequest[] }> {
+  const requests: CapturedTokenRequest[] = [];
+  const lifecycle = new ServerLifecycle();
+  const as = createAuthServer(testScenarioContext(), [], lifecycle.getUrl, {
+    loggingEnabled: false,
+    grantTypesSupported: ['authorization_code', 'refresh_token'],
+    ...COMPLIANT,
+    tokenEndpointAuthMethodsSupported
+  });
+  const app = express();
+  app.use(express.urlencoded({ extended: true }));
+  app.use((req, _res, next) => {
+    if (req.method === 'POST' && req.path.endsWith('/token')) {
+      requests.push({
+        authorization: req.headers.authorization,
+        body: { ...req.body }
+      });
+    }
+    next();
+  });
+  app.use(as);
+  await lifecycle.start(app);
+  try {
+    const checks = await new DPoPAuthorizationServerScenario().run(
+      {
+        url: lifecycle.getUrl(),
+        port: 45678,
+        clientId: 'test-client-id',
+        ...(clientSecret && { clientSecret })
+      },
+      {}
+    );
+    return { checks, requests };
+  } finally {
+    await lifecycle.stop();
+  }
+}
+
+describe('DPoPAuthorizationServerScenario — token endpoint auth method selection', () => {
+  it('uses client_secret_basic over none when the AS offers both and a secret is configured', async () => {
+    const { checks, requests } = await runCapturingTokenRequests(
+      ['none', 'client_secret_basic'],
+      'test-secret'
+    );
+    expect(requests.length).toBeGreaterThan(0);
+    const expected = Buffer.from(
+      `${encodeURIComponent('test-client-id')}:${encodeURIComponent('test-secret')}`
+    ).toString('base64');
+    expect(requests[0].authorization).toBe(`Basic ${expected}`);
+    expect(requests[0].body.client_secret).toBeUndefined();
+    expect(statusOf(checks, 'sep-1932-as-token-binding')).toBe('SUCCESS');
+  });
+
+  it('uses client_secret_post over none when the AS offers both and a secret is configured', async () => {
+    const { checks, requests } = await runCapturingTokenRequests(
+      ['none', 'client_secret_post'],
+      'test-secret'
+    );
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests[0].authorization).toBeUndefined();
+    expect(requests[0].body.client_id).toBe('test-client-id');
+    expect(requests[0].body.client_secret).toBe('test-secret');
+    expect(statusOf(checks, 'sep-1932-as-token-binding')).toBe('SUCCESS');
+  });
+
+  it('sends no client credentials but still sends client_id when no secret is configured', async () => {
+    const { requests } = await runCapturingTokenRequests([
+      'none',
+      'client_secret_basic'
+    ]);
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests[0].authorization).toBeUndefined();
+    expect(requests[0].body.client_secret).toBeUndefined();
+    // RFC 6749 §4.1.3: client_id is REQUIRED in the body for public clients.
+    expect(requests[0].body.client_id).toBe('test-client-id');
+  });
+
+  it('falls back to none when a secret is configured but the AS offers only none', async () => {
+    const { checks, requests } = await runCapturingTokenRequests(
+      ['none'],
+      'test-secret'
+    );
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests[0].authorization).toBeUndefined();
+    expect(requests[0].body.client_secret).toBeUndefined();
+    expect(requests[0].body.client_id).toBe('test-client-id');
+    expect(statusOf(checks, 'sep-1932-as-token-binding')).toBe('SUCCESS');
   });
 });
 
