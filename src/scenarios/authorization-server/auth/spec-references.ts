@@ -5,6 +5,14 @@ export const SpecReferences: { [key: string]: SpecReference } = {
     id: 'MCP-Authorization-metadata-discovery',
     url: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-server-metadata-discovery'
   },
+  MCP_AUTH_COMMUNICATION_SECURITY: {
+    id: 'MCP-Authorization-communication-security',
+    url: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#communication-security'
+  },
+  RFC_8414_AS_METADATA: {
+    id: 'RFC-8414-authorization-server-metadata',
+    url: 'https://www.rfc-editor.org/rfc/rfc8414.html#section-2'
+  },
   OAUTH_2_1_AUTHORIZATION_CODE_GRANT: {
     id: 'OAUTH-2.1-authorization-code-grant',
     url: 'https://www.ietf.org/archive/id/draft-ietf-oauth-v2-1-13.html#section-4.1'

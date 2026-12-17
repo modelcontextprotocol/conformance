@@ -27,7 +27,8 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
 - Content-Type header MUST be application/json
 - Return a JSON response including issuer, authorization_endpoint, token_endpoint and response_types_supported
 - The issuer value MUST match the URI obtained by removing the well-known URI string from the authorization server metadata URI.
-- (2025-11-25+) SHOULD include client_id_metadata_document_supported=true (Client ID Metadata Document support)`;
+- (2025-11-25+) SHOULD include client_id_metadata_document_supported=true (Client ID Metadata Document support)
+- (2025-06-18+) All authorization server endpoints MUST be served over HTTPS: the issuer and every endpoint URL listed in the metadata MUST use the https scheme`;
 
   async run(
     options: AuthorizationServerOptions,
@@ -120,9 +121,101 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
           client_id_metadata_document_supported: cimdSupported
         }
       });
+
+      checks.push(this.endpointsHttpsCheck(body));
     }
 
     return checks;
+  }
+
+  /**
+   * Communication Security: "All authorization server endpoints MUST be
+   * served over HTTPS" (present since 2025-06-18; unlike redirect URIs,
+   * authorization server endpoints get no localhost exception). Covers the
+   * issuer (RFC 8414 section 2 defines it as an https URL) and every endpoint URL
+   * the metadata document lists, including optional ones such as jwks_uri
+   * and userinfo_endpoint: if the document lists an endpoint, a client may
+   * call it. A listed value that is not a parseable absolute URL fails.
+   * Local test setups (e.g. Keycloak on http://localhost) baseline this
+   * check id via a check-level expected-failure entry.
+   */
+  private endpointsHttpsCheck(body: Record<string, any>): ConformanceCheck {
+    const requiredFields = [
+      'issuer',
+      'authorization_endpoint',
+      'token_endpoint'
+    ];
+    const optionalFields = [
+      'registration_endpoint',
+      'jwks_uri',
+      'revocation_endpoint',
+      'introspection_endpoint',
+      'pushed_authorization_request_endpoint',
+      'userinfo_endpoint'
+    ];
+
+    const endpoints: Record<string, unknown> = {};
+    const violations: string[] = [];
+    let loopbackHttp = false;
+
+    for (const field of [...requiredFields, ...optionalFields]) {
+      const value = body[field];
+      if (value === undefined) {
+        if (requiredFields.includes(field)) {
+          violations.push(`"${field}" is missing`);
+        }
+        continue;
+      }
+      endpoints[field] = value;
+
+      let url: URL | undefined;
+      if (typeof value === 'string') {
+        try {
+          url = new URL(value);
+        } catch {
+          url = undefined;
+        }
+      }
+      if (!url) {
+        violations.push(
+          `"${field}" is not a valid absolute URL: ${JSON.stringify(value)}`
+        );
+        continue;
+      }
+      if (url.protocol !== 'https:') {
+        if (url.protocol === 'http:' && isLoopbackHost(url.hostname)) {
+          loopbackHttp = true;
+        }
+        violations.push(
+          `"${field}" does not use https: ${JSON.stringify(value)}`
+        );
+      }
+    }
+
+    const status: CheckStatus = violations.length === 0 ? 'SUCCESS' : 'FAILURE';
+    const errorMessage =
+      violations.length === 0
+        ? undefined
+        : `Authorization server metadata lists endpoint URL(s) that do not use https: ${violations.join('; ')}` +
+          (loopbackHttp
+            ? '. http on a loopback host still fails this check (the localhost exception applies to redirect URIs, not authorization server endpoints); if this is a local test setup, baseline the authorization-server-endpoints-https check'
+            : '');
+
+    return {
+      id: 'authorization-server-endpoints-https',
+      name: 'AuthorizationServerEndpointsHttps',
+      description:
+        'All authorization server endpoints listed in the metadata (including the issuer) use https',
+      status,
+      source: { introducedIn: '2025-06-18' } as const,
+      timestamp: new Date().toISOString(),
+      errorMessage,
+      specReferences: [
+        SpecReferences.MCP_AUTH_COMMUNICATION_SECURITY,
+        SpecReferences.RFC_8414_AS_METADATA
+      ],
+      details: { endpoints, violations }
+    };
   }
 
   private createWellKnownUrl(serverUrl: string): string[] {
@@ -196,4 +289,14 @@ export class AuthorizationServerMetadataEndpointScenario implements ClientScenar
       errors.push(`Response body does not include valid "${name}" claim`);
     }
   }
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '::1' ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
 }
