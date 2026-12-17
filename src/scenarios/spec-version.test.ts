@@ -251,7 +251,9 @@ describe('a run with no --spec-version', () => {
     expect(note).toContain(
       `${all.length - run.scenarios.length} scenario(s) in the all suite`
     );
-    expect(note).toMatch(/\(2 at 2025-03-26, \d+ at 2025-11-25\)/);
+    expect(note).toMatch(
+      /\(2 at 2025-03-26, \d+ at 2025-11-25(, \d+ at draft)?\)/
+    );
     expect(note).toContain('pass --spec-version <revision>');
   });
 

@@ -37,6 +37,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import cors from 'cors';
 import { randomUUID, createHmac } from 'crypto';
+import {
+  EXTENSION_POINTS_TOOL,
+  handleExtensionPointsMessage,
+  isExtensionPointsMessage
+} from './extension-points.js';
+import { ExtensionFixture } from './extension-points-fixture.js';
 
 // Server state
 const resourceSubscriptions = new Set<string>();
@@ -1273,6 +1279,8 @@ function sendStatelessJson(
   return res.json(normalizeStatelessResponse(method, payload));
 }
 
+const extensionFixture = new ExtensionFixture();
+
 // Handle POST requests - stateful mode
 app.post('/mcp', async (req, res) => {
   const sessionId = req.headers['mcp-session-id'] as string | undefined;
@@ -1349,6 +1357,11 @@ app.post('/mcp', async (req, res) => {
       });
     }
 
+    // SDK extension points (SEP-3371)
+    if (isExtensionPointsMessage(body)) {
+      return handleExtensionPointsMessage(extensionFixture, body, res);
+    }
+
     // Subscriptions Listening Endpoint Stream Handler (SSE/Chunked Line)
     if (method === 'subscriptions/listen') {
       res.writeHead(200, {
@@ -1408,7 +1421,8 @@ app.post('/mcp', async (req, res) => {
             prompts: { listChanged: true },
             // resources/list, resources/templates/list and resources/read are
             // served on this path, so the capability must be declared too.
-            resources: {}
+            resources: {},
+            extensions: extensionFixture.extensions
           },
           // Spec PR #3002: server identity lives in the result `_meta`.
           _meta: {
@@ -1435,6 +1449,7 @@ app.post('/mcp', async (req, res) => {
             ...fromServer,
             tools: [
               ...fromServer.tools,
+              EXTENSION_POINTS_TOOL,
               {
                 name: 'test_missing_capability',
                 description: 'Test tool requiring sampling',
