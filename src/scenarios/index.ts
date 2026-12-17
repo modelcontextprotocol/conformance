@@ -179,7 +179,10 @@ const pendingClientScenariosList: ClientScenario[] = [
   // scores against SEP-3415 (modelcontextprotocol/modelcontextprotocol#3415);
   // see the header of src/seps/sep-3415.yaml.
   new EventsDiscoveryScenario(),
-  new EventsPollScenario()
+  new EventsPollScenario(),
+  new EventsPushScenario(),
+  new EventsWebhookScenario(),
+  new EventsWebhookDeliveryScenario()
 ];
 
 // All client scenarios

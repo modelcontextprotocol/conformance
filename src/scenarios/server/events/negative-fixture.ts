@@ -17,7 +17,7 @@ import { EVENTS_EXTENSION_ID } from './helpers';
 import { createHash, createHmac } from 'crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
-import { withRequiredDraftResultFields } from '../../../mock-server';
+import { withRequiredResultFields } from '../../../mock-server';
 import { DRAFT_PROTOCOL_VERSION } from '../../../types';
 import { HEADER_MISMATCH } from '../../../spec-types/draft';
 import { SUBSCRIPTION_ID_META } from './helpers';
@@ -682,7 +682,7 @@ export async function startEventsFixture(
           result:
             opts.omitResultType && method.startsWith('events/')
               ? result
-              : withRequiredDraftResultFields(method, result)
+              : withRequiredResultFields(method, result)
         })
       );
     };

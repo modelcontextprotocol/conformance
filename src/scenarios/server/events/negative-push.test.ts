@@ -1,5 +1,6 @@
 import { describe, test, expect, vi, beforeAll, afterAll } from 'vitest';
-import { DRAFT_PROTOCOL_VERSION } from '../../../types';
+// The events extension is defined against the 2026-07-28 stateless wire.
+const STATELESS = '2026-07-28' as const;
 import {
   descriptor,
   startEventsFixture,
@@ -79,7 +80,7 @@ async function pushChecks(opts: EventsFixtureOptions, using: Imported = fast) {
   const fixture = await startEventsFixture(opts);
   try {
     const checks = await new using.Scenario().run(
-      using.testContext(fixture.url, DRAFT_PROTOCOL_VERSION)
+      using.testContext(fixture.url, STATELESS)
     );
     // Drained so an intentionally malformed frame does not trip the global
     // vitest hook; these tests assert on the check, not the wire validator.
