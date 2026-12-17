@@ -61,7 +61,13 @@ import {
   type EventDescriptor,
   guardScenario
 } from './helpers';
-import { MCP_NAME_IDS, mcpNameChecks } from './routing-headers';
+import {
+  MCP_NAME_IDS,
+  MCP_PARAM_IDS,
+  mcpNameChecks,
+  mcpParamChecks,
+  paramTarget
+} from './routing-headers';
 
 /** A callback URL that is syntactically valid and points nowhere in use. */
 const CALLBACK_BASE = 'https://conformance.invalid/mcp-events';
@@ -129,6 +135,7 @@ const ALL_IDS = [
   ...UNSUBSCRIBE_IDS,
   ...ERROR_IDS,
   ...MCP_NAME_IDS,
+  ...MCP_PARAM_IDS,
   RESULT_TYPE_ID
 ];
 
@@ -187,6 +194,7 @@ export class EventsWebhookScenario implements ClientScenario {
 - \`sep-3415-unsubscribe-*\` — teardown by key, and \`-32023 NotFound\` for a key the server does not hold
 - \`sep-3415-mcp-name-missing-rejected\` / \`sep-3415-mcp-name-mismatch-rejected\` — a subscribe or unsubscribe whose \`Mcp-Name\` header is missing or names another event is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
 - \`sep-3415-mcp-method-mismatch-rejected\` — a subscribe or unsubscribe whose \`Mcp-Method\` header names another method is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
+- \`sep-3415-mcp-param-missing-rejected\` / \`sep-3415-mcp-param-mismatch-rejected\` — a subscribe or unsubscribe on a type that annotates an argument with \`x-mcp-header\`, whose \`Mcp-Param-*\` header is missing or disagrees with the body, is rejected with HTTP 400 and \`-32020\`; the matching header is sent too, as a control (2026-07-28 only)
 
 **Scope**: subscription management only. Signatures, the verification handshake and control envelopes belong to events-webhook-delivery, which needs a reachable callback.
 
@@ -246,6 +254,7 @@ export class EventsWebhookScenario implements ClientScenario {
         args
       );
       checks.push(...(await this.routingChecks(ctx, conn, name, args)));
+      checks.push(...(await this.paramChecks(ctx, conn, listed.descriptors)));
       // Last, because the restart ends this connection.
       const durable = await this.durabilityChecks(ctx, conn, name, args);
       return checks.map((c) => durable.get(c.id) ?? c);
@@ -287,6 +296,49 @@ export class EventsWebhookScenario implements ClientScenario {
         delivery: { mode: 'webhook', url }
       })
       .catch(() => undefined);
+    return checks;
+  }
+
+  /**
+   * The `Mcp-Param` rows over subscribe and unsubscribe, on the first type
+   * that annotates an argument. The matching subscribe creates a real
+   * subscription, so it is released with a matching unsubscribe: a server that
+   * validates the header would refuse one without it.
+   */
+  private async paramChecks(
+    ctx: RunContext,
+    conn: Connection,
+    descriptors: EventDescriptor[]
+  ): Promise<ConformanceCheck[]> {
+    const url = `${CALLBACK_BASE}/mcp-param-${Date.now()}`;
+    const checks = await mcpParamChecks(ctx, descriptors, 'webhook', (n, a) => [
+      {
+        method: EVENTS_SUBSCRIBE_METHOD,
+        params: {
+          name: n,
+          arguments: a,
+          delivery: { mode: 'webhook', url, secret: freshSecret() }
+        }
+      },
+      {
+        method: EVENTS_UNSUBSCRIBE_METHOD,
+        params: { name: n, arguments: a, delivery: { mode: 'webhook', url } }
+      }
+    ]);
+    const target = paramTarget(descriptors, 'webhook');
+    if (target) {
+      await conn
+        .request(
+          EVENTS_UNSUBSCRIBE_METHOD,
+          {
+            name: target.name,
+            arguments: target.args,
+            delivery: { mode: 'webhook', url }
+          },
+          target.headers
+        )
+        .catch(() => undefined);
+    }
     return checks;
   }
 

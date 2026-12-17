@@ -683,3 +683,82 @@ describe('the Mcp-Name routing header', () => {
     expect((await mcpNameListExemptCheck(ctx)).status).toBe('SKIPPED');
   });
 });
+
+describe.concurrent('Mcp-Param headers on events requests', () => {
+  const MISSING = 'sep-3415-mcp-param-missing-rejected';
+  const MISMATCH = 'sep-3415-mcp-param-mismatch-rejected';
+
+  /** A poll type that mirrors its `region` argument into `Mcp-Param-Region`. */
+  const annotated = descriptor({
+    name: 'region.event',
+    inputSchema: {
+      type: 'object',
+      properties: { region: { type: 'string', 'x-mcp-header': 'Region' } },
+      required: ['region']
+    }
+  });
+  const WITH_ANNOTATED: EventsFixtureOptions = {
+    ...CONFORMANT,
+    descriptors: [annotated, descriptor()]
+  };
+
+  const flipped = (
+    a: Map<string, { status: string }>,
+    b: Map<string, { status: string }>
+  ) => [...a.keys()].filter((id) => a.get(id)?.status !== b.get(id)?.status);
+
+  test('a server that validates the header passes both rows', async () => {
+    const ok = await checksFor(poll(), WITH_ANNOTATED);
+    expect(ok.get(MISSING)?.status).toBe('SUCCESS');
+    expect(ok.get(MISMATCH)?.status).toBe('SUCCESS');
+    expect(ok.get(MISMATCH)?.details?.header).toBe('Mcp-Param-Region');
+  });
+
+  test('the annotated type listed first does not become the poll target', async () => {
+    const ok = await checksFor(poll(), WITH_ANNOTATED);
+    const refused = [...ok.values()].filter(
+      (c) => c.status === 'FAILURE' && c.errorMessage?.includes('Mcp-Param')
+    );
+    expect(refused.map((c) => c.id)).toEqual([]);
+  });
+
+  test('with no annotated type both rows are untestable', async () => {
+    const checks = await checksFor(poll(), CONFORMANT);
+    for (const id of [MISSING, MISMATCH]) {
+      expect(checks.get(id)?.status, id).toBe('WARNING');
+      expect(checks.get(id)?.details?.untestable, id).toBe(true);
+    }
+  });
+
+  test('accepting a missing header fails only the missing row', async () => {
+    const ok = await checksFor(poll(), WITH_ANNOTATED);
+    const broken = await checksFor(poll(), {
+      ...WITH_ANNOTATED,
+      mcpParam: 'acceptMissing'
+    });
+    expect(flipped(ok, broken)).toEqual([MISSING]);
+  });
+
+  test('ignoring the header fails both rows', async () => {
+    const ok = await checksFor(poll(), WITH_ANNOTATED);
+    const broken = await checksFor(poll(), {
+      ...WITH_ANNOTATED,
+      mcpParam: 'ignore'
+    });
+    expect(flipped(ok, broken).sort()).toEqual([MISMATCH, MISSING]);
+    expect(broken.get(MISMATCH)?.errorMessage).toContain(
+      'Mcp-Param-Region: mcp-conformance-mismatch'
+    );
+  });
+
+  test('refusing even a matching header fails both rows and says so', async () => {
+    const broken = await checksFor(poll(), {
+      ...WITH_ANNOTATED,
+      mcpParam: 'refuseAll'
+    });
+    for (const id of [MISSING, MISMATCH]) {
+      expect(broken.get(id)?.status, id).toBe('FAILURE');
+      expect(broken.get(id)?.errorMessage, id).toContain('matching');
+    }
+  });
+});

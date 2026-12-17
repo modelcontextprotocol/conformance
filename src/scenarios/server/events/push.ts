@@ -75,7 +75,12 @@ import {
   minimalArguments,
   guardScenario
 } from './helpers';
-import { MCP_NAME_IDS, mcpNameChecks } from './routing-headers';
+import {
+  MCP_NAME_IDS,
+  MCP_PARAM_IDS,
+  mcpNameChecks,
+  mcpParamChecks
+} from './routing-headers';
 import {
   openEventStream,
   type StreamNotification,
@@ -234,9 +239,13 @@ function untestableAll(
 }
 
 function skipAll(reason: string): ConformanceCheck[] {
-  return [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS, NO_REPLAY_ID].map(
-    (id) => eventsCheck(id, id, 'SKIPPED', { errorMessage: reason })
-  );
+  return [
+    ...STREAM_IDS,
+    ...ERROR_IDS,
+    ...MCP_NAME_IDS,
+    ...MCP_PARAM_IDS,
+    NO_REPLAY_ID
+  ].map((id) => eventsCheck(id, id, 'SKIPPED', { errorMessage: reason }));
 }
 
 export class EventsPushScenario implements ClientScenario {
@@ -256,6 +265,7 @@ export class EventsPushScenario implements ClientScenario {
 - \`sep-3415-stream-cancel-stops-delivery\` / \`sep-3415-stream-final-result-*\` — cancellation and the empty final result
 - \`sep-3415-mcp-name-missing-rejected\` / \`sep-3415-mcp-name-mismatch-rejected\` — an \`events/stream\` whose \`Mcp-Name\` header is missing or names another event is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
 - \`sep-3415-mcp-method-mismatch-rejected\` — an \`events/stream\` whose \`Mcp-Method\` header names another method is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
+- \`sep-3415-mcp-param-missing-rejected\` / \`sep-3415-mcp-param-mismatch-rejected\` — an \`events/stream\` on a type that annotates an argument with \`x-mcp-header\`, whose \`Mcp-Param-*\` header is missing or disagrees with the body, is rejected with HTTP 400 and \`-32020\`; the matching header is sent too, as a control (2026-07-28 only)
 
 **This scenario needs \`--timeout 60000\`** against a server that grants no \`heartbeatMs\`. It then watches an idle stream for ${WATCH_MS / 1000}s, because such a server may heartbeat at the 30s default and still be conformant. With a grant it watches three grants, at least 5s. Override the no-grant window with \`EVENTS_PUSH_WATCH_MS\`.
 
@@ -267,6 +277,7 @@ export class EventsPushScenario implements ClientScenario {
         ...STREAM_IDS,
         ...ERROR_IDS,
         ...MCP_NAME_IDS,
+        ...MCP_PARAM_IDS,
         NO_REPLAY_ID,
         ...CATALOG_IDS
       ],
@@ -322,7 +333,7 @@ export class EventsPushScenario implements ClientScenario {
           );
         }
         return untestableAll(
-          [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS],
+          [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS, ...MCP_PARAM_IDS],
           `\`events/list\` failed (${listed.error.code} ${listed.error.message}), so no push-capable event type could be discovered. See the events-discovery scenario.`
         );
       }
@@ -335,7 +346,7 @@ export class EventsPushScenario implements ClientScenario {
         return dedupe([
           await this.unsupportedModeCheck(ctx, listed.descriptors),
           ...untestableAll(
-            [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS],
+            [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS, ...MCP_PARAM_IDS],
             listed.descriptors.length === 0
               ? '`events/list` returned an empty catalog, so no push-capable event type could be exercised.'
               : 'No event type advertises `push` delivery, so `events/stream` could not be exercised. Push is optional per event type.'
@@ -357,7 +368,7 @@ export class EventsPushScenario implements ClientScenario {
       const args = minimalArguments(target);
       if (args === undefined) {
         return untestableAll(
-          [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS],
+          [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS, ...MCP_PARAM_IDS],
           `Event type \`${name}\` declares required \`inputSchema\` properties the harness cannot satisfy from the schema, so no stream could be opened.`
         );
       }
@@ -378,6 +389,14 @@ export class EventsPushScenario implements ClientScenario {
           {
             method: EVENTS_STREAM_METHOD,
             params: { name, arguments: args, cursor: null }
+          }
+        ]))
+      );
+      checks.push(
+        ...(await mcpParamChecks(ctx, listed.descriptors, 'push', (n, a) => [
+          {
+            method: EVENTS_STREAM_METHOD,
+            params: { name: n, arguments: a, cursor: null }
           }
         ]))
       );

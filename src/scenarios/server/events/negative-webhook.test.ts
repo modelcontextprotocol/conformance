@@ -26,7 +26,7 @@ import {
  * success.
  */
 
-const ALL_ROWS = 31;
+const ALL_ROWS = 33;
 
 // The durability rows poll for a restart and for a GC drop; the defaults are
 // sized for a real server and would make this file crawl.
@@ -128,6 +128,37 @@ describe('the conformant baseline', () => {
     }
     // The scenario promises to leave nothing behind, including on a public
     // server. This is the only place that promise is actually checked.
+    expect(leaked).toEqual([]);
+  });
+
+  test('an annotated webhook type grades Mcp-Param on subscribe and unsubscribe, and leaves nothing', async () => {
+    const { checks, leaked } = await webhookChecks({
+      ...webhookFixture(),
+      descriptors: [
+        descriptor({ name: 'hook.event', delivery: ['webhook'] }),
+        descriptor({
+          name: 'hook.region',
+          delivery: ['webhook'],
+          inputSchema: {
+            type: 'object',
+            properties: {
+              region: { type: 'string', 'x-mcp-header': 'Region' }
+            }
+          }
+        }),
+        descriptor({ name: 'poll.only', delivery: ['poll'] })
+      ]
+    });
+    for (const id of [
+      'sep-3415-mcp-param-missing-rejected',
+      'sep-3415-mcp-param-mismatch-rejected'
+    ]) {
+      const check = checks.get(id);
+      expect(check?.status, id).toBe('SUCCESS');
+      expect(Object.keys(check?.details ?? {}), id).toEqual(
+        expect.arrayContaining(['events/subscribe', 'events/unsubscribe'])
+      );
+    }
     expect(leaked).toEqual([]);
   });
 

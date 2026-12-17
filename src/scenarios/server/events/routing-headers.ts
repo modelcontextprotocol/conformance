@@ -25,12 +25,36 @@ import {
 } from '../../../connection';
 import { HEADER_MISMATCH } from '../../../spec-types/draft';
 import type { ConformanceCheck } from '../../../types';
-import { EVENTS_LIST_METHOD, eventsCheck, isObject } from './helpers';
+import { untestableCheck } from '../../untestable';
+import {
+  EVENTS_LIST_METHOD,
+  descriptorName,
+  eventsCheck,
+  firstAnnotated,
+  headerAnnotations,
+  isObject,
+  minimalArguments,
+  schemaValue,
+  EVENTS_SPEC_REF,
+  type DeliveryMode,
+  type EventDescriptor
+} from './helpers';
 
 export const MCP_NAME_MISSING_ID = 'sep-3415-mcp-name-missing-rejected';
 export const MCP_NAME_MISMATCH_ID = 'sep-3415-mcp-name-mismatch-rejected';
 export const MCP_NAME_LIST_EXEMPT_ID = 'sep-3415-mcp-name-list-exempt';
 export const MCP_METHOD_MISMATCH_ID = 'sep-3415-mcp-method-mismatch-rejected';
+export const MCP_PARAM_MISSING_ID = 'sep-3415-mcp-param-missing-rejected';
+export const MCP_PARAM_MISMATCH_ID = 'sep-3415-mcp-param-mismatch-rejected';
+
+/**
+ * The `Mcp-Param-*` rows: an annotated argument's header missing, or not
+ * matching the body. Graded by every scenario on the methods it sends.
+ */
+export const MCP_PARAM_IDS = [
+  MCP_PARAM_MISSING_ID,
+  MCP_PARAM_MISMATCH_ID
+] as const;
 
 /**
  * The routing-header rows every scenario that sends a named `events/*`
@@ -47,6 +71,8 @@ const REJECT_DESCRIPTION =
   'A request whose `Mcp-Name` header is missing, or does not match `params.name`, is rejected with HTTP status `400 Bad Request` and `HeaderMismatch` (`-32020`).';
 const METHOD_DESCRIPTION =
   'The `Mcp-Method` header is set to the JSON-RPC method name, as for every request.';
+const PARAM_DESCRIPTION =
+  "Servers validate the headers against the request body as the transport's server validation rules describe, and reject a mismatch with HTTP status `400 Bad Request` and `HeaderMismatch` (`-32020`).";
 const LIST_DESCRIPTION =
   '`events/list` has no `params.name` and carries no `Mcp-Name` header.';
 
@@ -77,6 +103,8 @@ interface HeaderChange {
   mcpName?: string | null;
   /** Replaces `Mcp-Method`. undefined keeps the standard value. */
   mcpMethod?: string;
+  /** Headers added as given, already encoded. */
+  extra?: Record<string, string>;
 }
 
 /**
@@ -97,6 +125,7 @@ async function send(
   else if (change.mcpName !== undefined)
     headers['Mcp-Name'] = encodeMcpHeaderValue(change.mcpName);
   if (change.mcpMethod !== undefined) headers['Mcp-Method'] = change.mcpMethod;
+  Object.assign(headers, change.extra ?? {});
 
   const controller = new AbortController();
   const res = await fetch(ctx.serverUrl, {
@@ -237,4 +266,156 @@ export async function mcpNameListExemptCheck(
         : undefined
     }
   );
+}
+
+/** A different value of the same type, for the mismatched-header probe. */
+function otherValue(v: string | number | boolean): string | number | boolean {
+  if (typeof v === 'number') return v + 1;
+  if (typeof v === 'boolean') return !v;
+  return `${v}-mismatch`;
+}
+
+/** The arguments and `Mcp-Param` header for one annotated type. */
+export interface ParamTarget {
+  name: string;
+  args: Record<string, unknown>;
+  /** `Mcp-Param-{suffix}` with the encoded body value. */
+  headers: Record<string, string>;
+}
+
+/**
+ * The first type offering `mode` that annotates an argument, with arguments
+ * that give the annotated property a primitive value, and the header that
+ * mirrors it. Undefined when no such type exists.
+ */
+export function paramTarget(
+  descriptors: EventDescriptor[],
+  mode: DeliveryMode
+):
+  | (ParamTarget & { header: string; value: string | number | boolean })
+  | undefined {
+  const d = firstAnnotated(descriptors, mode);
+  const name = d ? descriptorName(d) : undefined;
+  const args = d ? minimalArguments(d) : undefined;
+  if (!d || !name || !args) return undefined;
+  const schema = d.inputSchema as { properties: Record<string, unknown> };
+  for (const [prop, suffix] of Object.entries(headerAnnotations(d))) {
+    const value = args[prop] ?? schemaValue(schema.properties[prop]);
+    if (
+      typeof value !== 'string' &&
+      typeof value !== 'number' &&
+      typeof value !== 'boolean'
+    ) {
+      continue;
+    }
+    const header = `Mcp-Param-${suffix}`;
+    return {
+      name,
+      args: { ...args, [prop]: value },
+      header,
+      value,
+      headers: { [header]: encodeMcpHeaderValue(String(value)) }
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Grade the `Mcp-Param` rows. `build` turns the annotated type's name and
+ * arguments into the probes for this scenario's methods. Each probe is sent
+ * three times: with the matching header, without it, and with a different
+ * value. The matching send is the control: a server that refuses it too is
+ * not validating the header, and both rows fail.
+ */
+export async function mcpParamChecks(
+  ctx: RunContext,
+  descriptors: EventDescriptor[],
+  mode: DeliveryMode,
+  build: (name: string, args: Record<string, unknown>) => McpNameProbe[]
+): Promise<ConformanceCheck[]> {
+  if (!isStateless(ctx)) {
+    return MCP_PARAM_IDS.map((id) =>
+      eventsCheck(id, PARAM_DESCRIPTION, 'SKIPPED', {
+        errorMessage: LEGACY_REASON
+      })
+    );
+  }
+  const target = paramTarget(descriptors, mode);
+  if (!target) {
+    const reason = `No event type offering \`${mode}\` annotates a primitive argument with \`x-mcp-header\`, so there is no \`Mcp-Param-*\` header to send.`;
+    return MCP_PARAM_IDS.map((id) =>
+      untestableCheck(
+        id,
+        id,
+        PARAM_DESCRIPTION,
+        reason,
+        [EVENTS_SPEC_REF],
+        'WARNING'
+      )
+    );
+  }
+  const probes = build(target.name, target.args);
+  const sendSafe = (p: McpNameProbe, change: HeaderChange) =>
+    send(ctx, p.method, p.params, change).catch(
+      (err: unknown): ProbeOutcome => ({
+        status: 0,
+        streamed: false,
+        error: err instanceof Error ? err.message : String(err)
+      })
+    );
+
+  const refusedMatching: string[] = [];
+  for (const p of probes) {
+    const o = await sendSafe(p, { extra: target.headers });
+    if (rejected(o)) refusedMatching.push(`\`${p.method}\``);
+  }
+  const wrong = encodeMcpHeaderValue(String(otherValue(target.value)));
+  const cases = [
+    {
+      id: MCP_PARAM_MISSING_ID,
+      change: {} as HeaderChange,
+      what: `no \`${target.header}\``
+    },
+    {
+      id: MCP_PARAM_MISMATCH_ID,
+      change: { extra: { [target.header]: wrong } },
+      what: `\`${target.header}: ${wrong}\` against a body value of ${JSON.stringify(target.value)}`
+    }
+  ];
+
+  const out: ConformanceCheck[] = [];
+  for (const c of cases) {
+    if (refusedMatching.length > 0) {
+      out.push(
+        eventsCheck(c.id, PARAM_DESCRIPTION, 'FAILURE', {
+          errorMessage: `With a matching \`${target.header}\`, these were rejected with HTTP 400 and ${HEADER_MISMATCH} too, so the rejection does not depend on the header: ${refusedMatching.join(', ')}.`,
+          details: { event: target.name, header: target.header }
+        })
+      );
+      continue;
+    }
+    const outcomes: Record<string, string> = {};
+    const notRejected: string[] = [];
+    for (const p of probes) {
+      const o = await sendSafe(p, c.change);
+      outcomes[p.method] = describeOutcome(o);
+      if (!rejected(o))
+        notRejected.push(`\`${p.method}\` (${describeOutcome(o)})`);
+    }
+    out.push(
+      eventsCheck(
+        c.id,
+        PARAM_DESCRIPTION,
+        notRejected.length === 0 ? 'SUCCESS' : 'FAILURE',
+        {
+          details: { event: target.name, header: target.header, ...outcomes },
+          errorMessage:
+            notRejected.length === 0
+              ? undefined
+              : `Sent with ${c.what}, these were not rejected with HTTP 400 and ${HEADER_MISMATCH}: ${notRejected.join(', ')}.`
+        }
+      )
+    );
+  }
+  return out;
 }

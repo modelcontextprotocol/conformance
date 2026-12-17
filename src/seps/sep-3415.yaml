@@ -960,6 +960,17 @@ requirements:
     text: 'The `Mcp-Method` header is set to the JSON-RPC method name, as for every request.'
     url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#streamable-http-routing-headers
 
+  # === Custom headers from subscription arguments (e1794032) ===
+  # Graded on the first type offering each mode that annotates an argument
+  # with `x-mcp-header`. Each probe is also sent with the matching header, as
+  # a control: a server that refuses that too fails both rows.
+  - check: sep-3415-mcp-param-missing-rejected
+    text: "Servers validate the headers against the request body as the transport's server validation rules describe, and reject a mismatch with HTTP status `400 Bad Request` and `HeaderMismatch` (`-32020`)."
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#custom-headers-from-subscription-arguments
+  - check: sep-3415-mcp-param-mismatch-rejected
+    text: "Servers validate the headers against the request body as the transport's server validation rules describe, and reject a mismatch with HTTP status `400 Bad Request` and `HeaderMismatch` (`-32020`)."
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#custom-headers-from-subscription-arguments
+
   # ==========================================================================
   # Excluded rows. Each carries an RFC 2119 keyword in the source but is not a
   # server wire obligation a harness can grade, so no server-side scenario can

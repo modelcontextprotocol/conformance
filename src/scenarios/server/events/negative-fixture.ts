@@ -432,6 +432,52 @@ function mcpNameRefusal(
 }
 
 /**
+ * Why a request's `Mcp-Param-*` headers are refused, or undefined to accept
+ * them. For each `inputSchema` property annotated with `x-mcp-header`, a value
+ * in `params.arguments` needs a header that decodes to the same value, and a
+ * header needs a value in the body.
+ */
+function mcpParamRefusal(
+  mode: EventsFixtureOptions['mcpParam'],
+  method: string,
+  params: Record<string, unknown>,
+  headers: IncomingMessage['headers'],
+  descriptors: Record<string, unknown>[]
+): string | undefined {
+  if (mode === 'ignore' || !EVENTS_NAMED_METHODS.has(method)) return undefined;
+  const d = descriptors.find((x) => x.name === params.name);
+  const schema = d?.inputSchema as
+    | { properties?: Record<string, Record<string, unknown>> }
+    | undefined;
+  const args = isRecord(params.arguments) ? params.arguments : {};
+  for (const [prop, def] of Object.entries(schema?.properties ?? {})) {
+    const suffix = def['x-mcp-header'];
+    if (typeof suffix !== 'string') continue;
+    if (mode === 'refuseAll') return `Mcp-Param-${suffix} refused`;
+    const raw = headers[`mcp-param-${suffix.toLowerCase()}`];
+    const header = Array.isArray(raw) ? raw[0] : raw;
+    const value = args[prop];
+    if (value === undefined || value === null) {
+      if (header !== undefined)
+        return `Mcp-Param-${suffix} without a body value`;
+      continue;
+    }
+    if (header === undefined) {
+      if (mode === 'acceptMissing') continue;
+      return `Mcp-Param-${suffix} header missing`;
+    }
+    const sentinel = /^=\?base64\?(.*)\?=$/.exec(header);
+    const decoded = sentinel
+      ? Buffer.from(sentinel[1], 'base64').toString('utf8')
+      : header;
+    if (decoded !== String(value)) {
+      return `Mcp-Param-${suffix} does not match arguments.${prop}`;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Why a request's `Mcp-Method` header is refused, or undefined to accept it.
  * A header that names another method than the body is a mismatch.
  */
@@ -521,6 +567,13 @@ export interface EventsFixtureOptions {
    * header that names another method than the body; `ignore` accepts any.
    */
   mcpMethod?: 'ignore';
+  /**
+   * How the fixture treats `Mcp-Param-*` headers for arguments annotated with
+   * `x-mcp-header`. Omit it to validate as SEP-3415 asks. `ignore` accepts any
+   * header or none, `acceptMissing` checks a header only when one is sent, and
+   * `refuseAll` refuses every request to an annotated type, matching or not.
+   */
+  mcpParam?: 'ignore' | 'acceptMissing' | 'refuseAll';
   /**
    * What the fixture POSTs to the callback. Omit it and the fixture subscribes
    * without ever delivering, which is what a server with no webhook delivery
@@ -655,7 +708,14 @@ export async function startEventsFixture(
 
     const refusal =
       mcpMethodRefusal(opts.mcpMethod, method, req.headers['mcp-method']) ??
-      mcpNameRefusal(opts.mcpName, method, params, req.headers['mcp-name']);
+      mcpNameRefusal(opts.mcpName, method, params, req.headers['mcp-name']) ??
+      mcpParamRefusal(
+        opts.mcpParam,
+        method,
+        params,
+        req.headers,
+        (opts.descriptors ?? []) as Record<string, unknown>[]
+      );
     if (refusal) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(
