@@ -7,7 +7,6 @@
 import { describe, test, expect } from 'vitest';
 import { testScenarioContext } from '../../../mock-server/testing';
 import type { ConformanceCheck, SpecVersion } from '../../../types';
-import { DRAFT_PROTOCOL_VERSION, LATEST_SPEC_VERSION } from '../../../types';
 import { getHandler } from '../../../../examples/clients/typescript/everything-client';
 import * as broken from '../../../../examples/clients/typescript/events-broken-clients';
 import type { Scenario } from '../../../types';
@@ -58,6 +57,10 @@ function red(checks: ConformanceCheck[]): string[] {
     .sort();
 }
 
+// The two lifecycles: initialize, and the stateless server/discover wire.
+const STATEFUL = '2025-11-25' as const;
+const STATELESS = '2026-07-28' as const;
+
 const TIMEOUT = 20000;
 
 describe.concurrent('events client scenarios', () => {
@@ -72,9 +75,7 @@ describe.concurrent('events client scenarios', () => {
         ['events-client-no-extension', 1]
       ] as const
     ).flatMap(([name, count]) =>
-      [LATEST_SPEC_VERSION, DRAFT_PROTOCOL_VERSION].map(
-        (v) => [name, v, count] as const
-      )
+      [STATEFUL, STATELESS].map((v) => [name, v, count] as const)
     )
   )(
     'everything-client passes every check in %s at %s',
@@ -127,7 +128,7 @@ describe.concurrent('events client scenarios', () => {
         'sep-3415-client-listen-opt-in',
         'sep-3415-client-relist-on-list-changed'
       ],
-      DRAFT_PROTOCOL_VERSION
+      STATELESS
     ],
     [
       'refreshesAfterExpiry',
@@ -164,25 +165,25 @@ describe.concurrent('events client scenarios', () => {
       'omitsMcpName',
       'events-client-poll',
       ['sep-3415-client-mcp-name-base64', 'sep-3415-client-mcp-name-set'],
-      DRAFT_PROTOCOL_VERSION
+      STATELESS
     ],
     [
       'omitsMcpName',
       'events-client-push',
       ['sep-3415-client-mcp-name-set'],
-      DRAFT_PROTOCOL_VERSION
+      STATELESS
     ],
     [
       'omitsMcpName',
       'events-client-webhook',
       ['sep-3415-client-mcp-name-set'],
-      DRAFT_PROTOCOL_VERSION
+      STATELESS
     ],
     [
       'sendsRawMcpName',
       'events-client-poll',
       ['sep-3415-client-mcp-name-base64'],
-      DRAFT_PROTOCOL_VERSION
+      STATELESS
     ]
   ] as const)(
     '%s against %s turns exactly %j red',
