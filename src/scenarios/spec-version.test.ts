@@ -82,6 +82,13 @@ describe('specVersions helpers', () => {
     expect(current.has('tools_call')).toBe(true);
   });
 
+  it('selects the SEP-2350 server scenario starting with 2026-07-28', () => {
+    const scenario = 'sep-2350-server-scope-challenge';
+    expect(listClientScenariosForSpec('2025-11-25')).not.toContain(scenario);
+    expect(listClientScenariosForSpec('2026-07-28')).toContain(scenario);
+    expect(listClientScenariosForSpec(DRAFT_SPEC_VERSION)).toContain(scenario);
+  });
+
   it('every scenario in latest but not in draft is explicitly removedIn: draft', () => {
     const latest = new Set(listScenariosForSpec(LATEST_SPEC_VERSION));
     const draft = new Set(listScenariosForSpec(DRAFT_SPEC_VERSION));
