@@ -13,8 +13,8 @@ import {
 
 import http from 'http';
 import {
-  Scenario,
-  ScenarioUrls,
+  HandlerScenario,
+  RequestListener,
   ConformanceCheck,
   ScenarioSource,
   SpecVersion,
@@ -46,52 +46,21 @@ const EMPTY_LIST_RESULTS: ReadonlyMap<string, object> = new Map([
   ['tasks/list', { tasks: [] }]
 ]);
 
-export abstract class BaseHttpScenario implements Scenario {
+export abstract class BaseHttpScenario extends HandlerScenario {
   abstract name: string;
   abstract description: string;
   readonly source: ScenarioSource = { introducedIn: '2026-07-28' };
-  allowClientError?: boolean;
 
-  protected server: http.Server | null = null;
   protected checks: ConformanceCheck[] = [];
-  protected port: number = 0;
   protected sessionId: string = `session-${Date.now()}`;
   /** Spec version of the current run; the mock advertises its wire version. */
   protected specVersion: SpecVersion = LATEST_SPEC_VERSION;
 
-  async start(ctx: ScenarioContext): Promise<ScenarioUrls> {
+  handler(_getBaseUrl: () => string, ctx: ScenarioContext): RequestListener {
+    this.checks = [];
+    this.sessionId = `session-${Date.now()}`;
     this.specVersion = ctx.specVersion;
-    return new Promise((resolve, reject) => {
-      this.server = http.createServer((req, res) => {
-        this.handleRequest(req, res);
-      });
-      this.server.on('error', reject);
-      this.server.listen(0, () => {
-        const address = this.server!.address();
-        if (address && typeof address === 'object') {
-          this.port = address.port;
-          resolve({ serverUrl: `http://localhost:${this.port}` });
-        } else {
-          reject(new Error('Failed to get server address'));
-        }
-      });
-    });
-  }
-
-  async stop(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (this.server) {
-        this.server.close((err) => {
-          if (err) reject(err);
-          else {
-            this.server = null;
-            resolve();
-          }
-        });
-      } else {
-        resolve();
-      }
-    });
+    return (req, res) => this.handleRequest(req, res);
   }
 
   abstract getChecks(): ConformanceCheck[];

@@ -1,4 +1,3 @@
-import type { ScenarioContext } from '../../mock-server';
 /**
  * SEP-2322: MRTR Client Conformance Tests
  *
@@ -11,8 +10,9 @@ import type { ScenarioContext } from '../../mock-server';
  * fulfills the elicitation, and retries. The server verifies correct client behavior.
  */
 
-import type { Scenario, ConformanceCheck } from '../../types';
-import { ScenarioUrls, protocolVersionFor } from '../../types';
+import type { ConformanceCheck, RequestListener } from '../../types';
+import { HandlerScenario, protocolVersionFor } from '../../types';
+import type { ScenarioContext } from '../../mock-server';
 import express, { Request, Response } from 'express';
 import { randomUUID } from 'crypto';
 
@@ -466,33 +466,17 @@ function createMRTRServer(
   return app;
 }
 
-export class MRTRClientScenario implements Scenario {
+export class MRTRClientScenario extends HandlerScenario {
   name = 'sep-2322-client-request-state';
   readonly source = { introducedIn: '2026-07-28' } as const;
   description =
     'Tests client MRTR behavior: requestState echo, no-state omission, and JSON-RPC id uniqueness (SEP-2322)';
-  private app: express.Application | null = null;
-  private httpServer: ReturnType<express.Application['listen']> | null = null;
+  mcpPath = '/mcp';
   private checks: ConformanceCheck[] = [];
 
-  async start(ctx: ScenarioContext): Promise<ScenarioUrls> {
+  handler(_getBaseUrl: () => string, ctx: ScenarioContext): RequestListener {
     this.checks = [];
-    this.app = createMRTRServer(
-      this.checks,
-      protocolVersionFor(ctx.specVersion)
-    );
-    this.httpServer = this.app.listen(0);
-    const addr = this.httpServer.address();
-    const port = typeof addr === 'object' && addr ? addr.port : 0;
-    return { serverUrl: `http://localhost:${port}/mcp` };
-  }
-
-  async stop() {
-    if (this.httpServer) {
-      await new Promise((resolve) => this.httpServer!.close(resolve));
-      this.httpServer = null;
-    }
-    this.app = null;
+    return createMRTRServer(this.checks, protocolVersionFor(ctx.specVersion));
   }
 
   getChecks(): ConformanceCheck[] {
