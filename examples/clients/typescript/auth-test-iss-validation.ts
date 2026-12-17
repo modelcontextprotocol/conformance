@@ -19,13 +19,12 @@
  */
 
 import { createHash, randomBytes } from 'crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { Middleware } from '@modelcontextprotocol/sdk/client/middleware.js';
 import { runAsCli } from './helpers/cliRunner';
 import { logger } from './helpers/logger';
+import { connectMcp } from './helpers/mcpSession';
 
 interface OAuthTokens {
   access_token: string;
@@ -222,24 +221,21 @@ function withOAuthIssValidation(baseUrl: string | URL): Middleware {
 }
 
 export async function runClient(serverUrl: string): Promise<void> {
-  const client = new Client(
-    { name: 'test-auth-client-iss-validation', version: '1.0.0' },
-    { capabilities: {} }
-  );
-
   const oauthFetch = withOAuthIssValidation(new URL(serverUrl))(fetch);
 
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
-    fetch: oauthFetch
-  });
-
-  await client.connect(transport);
+  const session = await connectMcp(
+    serverUrl,
+    'test-auth-client-iss-validation',
+    {
+      fetch: oauthFetch
+    }
+  );
   logger.debug('Successfully connected to MCP server');
 
-  await client.listTools();
+  await session.listTools();
   logger.debug('Successfully listed tools');
 
-  await transport.close();
+  await session.close();
   logger.debug('Connection closed successfully');
 }
 
