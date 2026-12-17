@@ -147,8 +147,17 @@ Without the \`${CONTROL_ADD_AGENT}\` control the last two rows report untestable
             ? `${SUBSCRIPTIONS_LISTEN_METHOD} failed: ${session.error.code} ${session.error.message}`
             : `${SUBSCRIPTIONS_LISTEN_METHOD} did not confirm with ${SUBSCRIPTIONS_ACKNOWLEDGED_NOTIFICATION} within ${LISTEN_ACK_MS}ms (HTTP ${session.status}, ${session.contentType ?? 'no content type'})`;
           if (!declaredTrue) {
+            // A -32601 is a legitimate absence: a server that does not serve
+            // subscriptions/listen acknowledges no key. Same rule as the
+            // stateless suite's subscription rows.
+            const absent = session.error?.code === -32601;
             return [
-              untestable(NOT_DECLARED_ID, why),
+              absent
+                ? skipped(
+                    NOT_DECLARED_ID,
+                    `The server did not declare listChanged and answers ${SUBSCRIPTIONS_LISTEN_METHOD} with -32601 (Method not found), so ${SUBSCRIPTIONS_LISTEN_METHOD} is not applicable.`
+                  )
+                : untestable(NOT_DECLARED_ID, why),
               skipped(ACK_ID, 'The server did not declare listChanged: true.'),
               skipped(
                 NOTIFICATION_ID,
@@ -209,17 +218,25 @@ Without the \`${CONTROL_ADD_AGENT}\` control the last two rows report untestable
         checks.push(graded(ACK_ID, [], { honored }));
 
         const tools = await toolsListAll(conn);
-        const hasControl =
-          Array.isArray(tools) &&
-          tools.some((t) => t.name === CONTROL_ADD_AGENT);
+        // A truncated tools/list may hide the control, so call it anyway.
+        const truncated = !('error' in tools) && tools.truncated;
+        const listed =
+          !('error' in tools) &&
+          tools.tools.some((t) => t.name === CONTROL_ADD_AGENT);
         const name = `mcp-conformance-added-${Math.random().toString(36).slice(2, 10)}`;
-        const added = hasControl
-          ? await askControl(conn, CONTROL_ADD_AGENT, { name })
-          : undefined;
+        // Only notifications after this point count, so one sent on open
+        // (or for some earlier change) cannot pass the row.
+        const mark = session.notifications.length;
+        const added =
+          listed || truncated
+            ? await askControl(conn, CONTROL_ADD_AGENT, { name })
+            : undefined;
         if (added === undefined) {
-          const why = hasControl
+          const why = listed
             ? `The ${CONTROL_ADD_AGENT} control rejected {name: "${name}"}.`
-            : `The server exposes no ${CONTROL_ADD_AGENT} control, and the harness has no other way to change its roster mid-run.`;
+            : truncated
+              ? `tools/list did not terminate across ${'error' in tools ? 0 : tools.pages} pages, and calling ${CONTROL_ADD_AGENT} anyway failed.`
+              : `The server exposes no ${CONTROL_ADD_AGENT} control, and the harness has no other way to change its roster mid-run.`;
           checks.push(untestable(NOTIFICATION_ID, why));
           checks.push(untestable(ROSTER_ID, why, 'WARNING'));
           return checks;
@@ -227,7 +244,8 @@ Without the \`${CONTROL_ADD_AGENT}\` control the last two rows report untestable
 
         const hit = await session.waitFor(
           (n) => n.method === AGENTS_LIST_CHANGED_NOTIFICATION,
-          LIST_CHANGED_MS
+          LIST_CHANGED_MS,
+          mark
         );
         checks.push(
           graded(

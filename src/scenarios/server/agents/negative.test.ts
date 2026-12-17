@@ -138,6 +138,23 @@ describe('agents discovery: roster', () => {
     expect(checks.get('sep-9998-card-name')?.status).toBe('FAILURE');
   });
 
+  test('an empty card name warns', async () => {
+    const checks = await checksFor(discovery(), {
+      cardOverrides: { 'writer-agent': { name: '' } }
+    });
+    expect(checks.get('sep-9998-card-name')?.status).toBe('WARNING');
+  });
+
+  test('an empty name next to a non-string one still fails', async () => {
+    const checks = await checksFor(discovery(), {
+      cardOverrides: {
+        'writer-agent': { name: '' },
+        'research-agent': { name: 7 }
+      }
+    });
+    expect(checks.get('sep-9998-card-name')?.status).toBe('FAILURE');
+  });
+
   test('a description that is not a string fails', async () => {
     const checks = await checksFor(discovery(), {
       cardOverrides: { 'writer-agent': { description: 3 } }
@@ -301,6 +318,37 @@ describe('agents discovery: errors and visibility', () => {
     expect(checks.get('sep-9998-roster-filtered')?.status).toBe('SUCCESS');
   });
 
+  test('not-found messages that echo the requested name still match', async () => {
+    const echo = (name: string) => ({
+      code: -32602,
+      message: `agent "${name}" not found`,
+      data: { reason: 'agent_not_found', name }
+    });
+    const checks = await checksFor(discovery(), {
+      hiddenError: echo(HIDDEN_AGENT),
+      unknownError: echo('mcp-conformance-nonexistent-agent-7c41d2')
+    });
+    const c = checks.get('sep-9998-hidden-indistinguishable');
+    expect(c?.status, c?.errorMessage).toBe('SUCCESS');
+  });
+
+  test('a tools/list that never terminates makes the parity rows untestable', async () => {
+    const checks = await checksFor(discovery(), { toolsLoopingCursor: true });
+    for (const id of [
+      'sep-9998-get-tools-in-tools-list',
+      'sep-9998-get-tools-intersection',
+      'sep-9998-tools-list-not-omitted',
+      'sep-9998-get-tools-fields-match',
+      'sep-9998-shared-tool-same-definition'
+    ]) {
+      expect(checks.get(id)?.details?.untestable, id).toBe(true);
+    }
+    // The control is called anyway, so the hidden-agent rows still grade.
+    expect(checks.get('sep-9998-hidden-indistinguishable')?.status).toBe(
+      'SUCCESS'
+    );
+  });
+
   test('a hidden agent listed in the roster fails', async () => {
     const checks = await checksFor(discovery(), { listHidden: true });
     expect(checks.get('sep-9998-roster-filtered')?.status).toBe('FAILURE');
@@ -394,6 +442,35 @@ describe('agents list_changed', () => {
       'SUCCESS'
     );
   });
+
+  test('-32601 on listen without declaring listChanged skips', async () => {
+    const checks = await checksFor(listChanged(), {
+      declared: {},
+      listenUnimplemented: true
+    });
+    expect(checks.get('sep-9998-list-changed-not-declared')?.status).toBe(
+      'SKIPPED'
+    );
+  });
+
+  test('-32601 on listen after declaring listChanged fails', async () => {
+    const checks = await checksFor(listChanged(), {
+      listenUnimplemented: true
+    });
+    expect(checks.get('sep-9998-list-changed-acknowledged')?.status).toBe(
+      'FAILURE'
+    );
+  });
+
+  test('a notification sent on open does not stand in for the change', async () => {
+    const checks = await checksFor(listChanged(), {
+      listChangedOnOpen: true,
+      silentAdd: true
+    });
+    expect(checks.get('sep-9998-list-changed-notification')?.status).toBe(
+      'FAILURE'
+    );
+  }, 15000);
 
   test('declaring listChanged but dropping the key fails', async () => {
     const checks = await checksFor(listChanged(), { ackDropsKey: true });

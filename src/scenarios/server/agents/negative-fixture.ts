@@ -125,6 +125,12 @@ export interface AgentsFixtureOptions {
   silentAdd?: boolean;
   /** Send the notification but leave the roster unchanged. */
   addWithoutChange?: boolean;
+  /** Hand out the same tools/list cursor forever. */
+  toolsLoopingCursor?: boolean;
+  /** Answer subscriptions/listen with -32601 instead of a stream. */
+  listenUnimplemented?: boolean;
+  /** Send notifications/agents/list_changed right after the acknowledgement. */
+  listChangedOnOpen?: boolean;
 }
 
 export interface AgentsFixture {
@@ -247,7 +253,10 @@ export async function startAgentsFixture(
           fail({ code: -32600, message: 'declare the agents extension first' });
           return;
         }
-        send({ tools: [...tools, ...controls] });
+        send({
+          tools: [...tools, ...controls],
+          ...(opts.toolsLoopingCursor ? { nextCursor: 'again' } : {})
+        });
         return;
       }
       case 'tools/call': {
@@ -357,6 +366,10 @@ export async function startAgentsFixture(
         return;
       }
       case 'subscriptions/listen': {
+        if (opts.listenUnimplemented) {
+          fail({ code: -32601, message: 'method not found' });
+          return;
+        }
         const filter = isObject(params.notifications)
           ? params.notifications
           : {};
@@ -378,6 +391,14 @@ export async function startAgentsFixture(
           }
         });
         res.write(`data: ${ack}\n\n`);
+        if (opts.listChangedOnOpen) {
+          const early = JSON.stringify({
+            jsonrpc: '2.0',
+            method: AGENTS_LIST_CHANGED_NOTIFICATION,
+            params: {}
+          });
+          res.write(`data: ${early}\n\n`);
+        }
         listeners.add(res);
         req.on('close', () => listeners.delete(res));
         return;

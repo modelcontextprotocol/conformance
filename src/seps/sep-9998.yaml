@@ -65,6 +65,9 @@ requirements:
   - check: sep-9998-list-result-shape
     text: 'interface ListAgentsResult extends PaginatedResult, CacheableResult { resultType: "complete"; agents: AgentCard[]; }'
     url: https://github.com/modelcontextprotocol/agents-wg/blob/137d88bd7e23f9ce17933248c6924505a6f5ec00/proposals/0000-mcp-agent-discovery-extension.md#agent-discovery-model
+  # A non-string name fails. An empty name only warns: the proposal does not
+  # say a name is non-empty, but agents/get cannot fetch an agent named "".
+  # Promote it once the proposal says so (conformance#556 review).
   - check: sep-9998-card-name
     text: "/** Unique identifier for this agent within the server's visible roster. */ name: string;"
     url: https://github.com/modelcontextprotocol/agents-wg/blob/137d88bd7e23f9ce17933248c6924505a6f5ec00/proposals/0000-mcp-agent-discovery-extension.md#agent-discovery-model

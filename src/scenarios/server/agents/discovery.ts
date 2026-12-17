@@ -118,7 +118,8 @@ const DESCRIPTIONS: Record<(typeof ALL_IDS)[number], string> = {
     'Following nextCursor from the first page reaches a page without one.',
   'sep-9998-list-cacheable':
     'Every agents/list page follows CacheableResult: ttlMs is a non-negative number and cacheScope is "public" or "private".',
-  'sep-9998-card-name': 'Every agent card carries a string name.',
+  'sep-9998-card-name':
+    'Every agent card carries a string name. An empty name only warns: the proposal does not forbid it, but agents/get cannot fetch it.',
   'sep-9998-card-description-type':
     'An agent card description, when present, is a string.',
   'sep-9998-card-capabilities':
@@ -152,7 +153,7 @@ const DESCRIPTIONS: Record<(typeof ALL_IDS)[number], string> = {
   'sep-9998-agent-not-found':
     'agents/get for an unknown agent fails with -32602 and data.reason "agent_not_found".',
   'sep-9998-hidden-indistinguishable':
-    'agents/get for an agent hidden from the caller fails exactly as it does for a nonexistent name.',
+    'agents/get for an agent hidden from the caller fails exactly as it does for a nonexistent name, apart from echoing the requested name.',
   'sep-9998-roster-filtered':
     'An agent hidden from the caller is absent from its agents/list roster.',
   'sep-9998-invalid-agent-definition':
@@ -190,6 +191,24 @@ function skipped(id: CheckId, reason: string): ConformanceCheck {
 
 function untestable(id: CheckId, reason: string): ConformanceCheck {
   return untestableCheck(id, id, DESCRIPTIONS[id], reason, [AGENTS_SPEC_REF]);
+}
+
+/** The requested agent name, wherever it appears in a response. */
+const NAME_PLACEHOLDER = '<requested name>';
+
+/** A failure with every occurrence of `name` replaced by a placeholder. */
+function withoutName(f: RpcFailure, name: string): RpcFailure {
+  const swap = (v: unknown): unknown => {
+    if (typeof v === 'string') return v.split(name).join(NAME_PLACEHOLDER);
+    if (Array.isArray(v)) return v.map(swap);
+    if (isObject(v)) {
+      return Object.fromEntries(
+        Object.entries(v).map(([k, x]) => [k, swap(x)])
+      );
+    }
+    return v;
+  };
+  return { ...f, message: swap(f.message) as string, data: swap(f.data) };
 }
 
 function describeFailure(f: RpcFailure): string {
@@ -274,7 +293,7 @@ The hidden-agent and broken-agent rows need the server's \`${CONTROL_FIXTURE}\` 
 
       // A second connection that does not declare the extension.
       const plain = await ctx.connect();
-      let coreTools: Record<string, unknown>[] | RpcFailure;
+      let coreTools: Awaited<ReturnType<typeof toolsListAll>>;
       try {
         coreTools = await toolsListAll(plain);
       } finally {
@@ -283,11 +302,11 @@ The hidden-agent and broken-agent rows need the server's \`${CONTROL_FIXTURE}\` 
       checks.push(
         check(
           'sep-9998-core-without-extension',
-          Array.isArray(coreTools)
-            ? []
-            : [
-                `tools/list failed for a client that did not declare the extension: ${describeFailure(coreTools)}`
+          'error' in coreTools
+            ? [
+                `tools/list failed for a client that did not declare the extension: ${describeFailure(coreTools.error)}`
               ]
+            : []
         )
       );
 
@@ -340,6 +359,7 @@ The hidden-agent and broken-agent rows need the server's \`${CONTROL_FIXTURE}\` 
 
       const cards = pages.flatMap((p) => p.agents);
       const nameErrs: string[] = [];
+      const emptyNameErrs: string[] = [];
       const descErrs: string[] = [];
       const capErrs: string[] = [];
       const cardsOnlyErrs: string[] = [];
@@ -351,8 +371,12 @@ The hidden-agent and broken-agent rows need the server's \`${CONTROL_FIXTURE}\` 
         }
         const label =
           typeof card.name === 'string' ? `"${card.name}"` : `card ${i}`;
-        if (typeof card.name !== 'string' || card.name === '') {
+        if (typeof card.name !== 'string') {
           nameErrs.push(`${label}: name is ${describeValue(card.name)}`);
+        } else if (card.name === '') {
+          emptyNameErrs.push(
+            `card ${i}: name is the empty string, which agents/get cannot fetch`
+          );
         } else {
           names.push(card.name);
         }
@@ -375,7 +399,16 @@ The hidden-agent and broken-agent rows need the server's \`${CONTROL_FIXTURE}\` 
         }
       });
       checks.push(
-        check('sep-9998-card-name', nameErrs, { cards: cards.length })
+        nameErrs.length > 0
+          ? check('sep-9998-card-name', [...nameErrs, ...emptyNameErrs], {
+              cards: cards.length
+            })
+          : check(
+              'sep-9998-card-name',
+              emptyNameErrs,
+              { cards: cards.length },
+              'WARNING'
+            )
       );
       checks.push(check('sep-9998-card-description-type', descErrs));
       checks.push(check('sep-9998-card-capabilities', capErrs));
@@ -397,8 +430,12 @@ The hidden-agent and broken-agent rows need the server's \`${CONTROL_FIXTURE}\` 
 
       // === details ===
       const tools = await toolsListAll(conn);
-      const toolList = Array.isArray(tools) ? tools : [];
-      const fixture = await fixtureNames(conn, toolList);
+      const toolList = 'error' in tools ? [] : tools.tools;
+      const fixture = await fixtureNames(
+        conn,
+        toolList,
+        !('error' in tools) && tools.truncated
+      );
       const broken = fixture?.brokenAgent;
       const toOpen = [...new Set(names)].filter((n) => n !== broken);
 
@@ -493,12 +530,15 @@ The hidden-agent and broken-agent rows need the server's \`${CONTROL_FIXTURE}\` 
         }
 
         // === parity with tools/list ===
-        if (!Array.isArray(tools)) {
-          const reason = `tools/list failed (${describeFailure(tools)}), so returned tools cannot be compared with it.`;
+        if ('error' in tools) {
+          const reason = `tools/list failed (${describeFailure(tools.error)}), so returned tools cannot be compared with it.`;
+          for (const id of PARITY_IDS) checks.push(untestable(id, reason));
+        } else if (tools.truncated) {
+          const reason = `tools/list did not terminate: the server kept returning a nextCursor, or repeated one, across ${tools.pages} pages. A returned tool missing from the pages read may sit on a page the harness never reached.`;
           for (const id of PARITY_IDS) checks.push(untestable(id, reason));
         } else {
           const listedByName = new Map(
-            tools.map((t) => [String(t.name), t] as const)
+            tools.tools.map((t) => [String(t.name), t] as const)
           );
           const missing: string[] = [];
           const differ: string[] = [];
@@ -595,17 +635,21 @@ The hidden-agent and broken-agent rows need the server's \`${CONTROL_FIXTURE}\` 
             'the unknown-name probe did not fail, so there is no not-found response to compare with'
           );
         } else {
+          // Each response may echo the name its probe sent. That leaks
+          // nothing, so compare with the requested name swapped out.
+          const hiddenSeen = withoutName(got.error, hidden);
+          const unknownSeen = withoutName(unknownFailure, UNKNOWN_AGENT_NAME);
           if (got.error.code !== unknownFailure.code) {
             errs.push(
               `code ${got.error.code} for the hidden agent, ${unknownFailure.code} for an unknown name`
             );
           }
-          if (got.error.message !== unknownFailure.message) {
+          if (hiddenSeen.message !== unknownSeen.message) {
             errs.push(
               `message ${JSON.stringify(got.error.message)} for the hidden agent, ${JSON.stringify(unknownFailure.message)} for an unknown name`
             );
           }
-          if (!isDeepStrictEqual(got.error.data, unknownFailure.data)) {
+          if (!isDeepStrictEqual(hiddenSeen.data, unknownSeen.data)) {
             errs.push(
               `data ${JSON.stringify(got.error.data)} for the hidden agent, ${JSON.stringify(unknownFailure.data)} for an unknown name`
             );

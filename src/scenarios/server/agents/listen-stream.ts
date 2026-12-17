@@ -48,10 +48,15 @@ export interface StreamSession {
   readonly sseComments: string[];
   /** Whether the reader is still running. */
   readonly open: boolean;
-  /** Resolve once a notification matches, or undefined at the deadline. */
+  /**
+   * Resolve once a notification matches, or undefined at the deadline.
+   * `fromIndex` skips notifications that arrived before that position in
+   * `notifications`, so a caller can wait only for what follows an action.
+   */
   waitFor(
     predicate: (n: StreamNotification) => boolean,
-    timeoutMs: number
+    timeoutMs: number,
+    fromIndex?: number
   ): Promise<StreamNotification | undefined>;
   /** Resolve after `ms`, or earlier if the stream closes. */
   settle(ms: number): Promise<void>;
@@ -156,13 +161,14 @@ export async function openListenStream(
     notifications,
     foreignFrames,
     sseComments,
-    async waitFor(predicate, timeoutMs) {
+    async waitFor(predicate, timeoutMs, fromIndex = 0) {
       const deadline = Date.now() + timeoutMs;
+      const find = () => notifications.slice(fromIndex).find(predicate);
       for (;;) {
-        const hit = notifications.find(predicate);
+        const hit = find();
         if (hit) return hit;
         if (!state.open || Date.now() >= deadline) {
-          return notifications.find(predicate);
+          return find();
         }
         await sleep(Math.min(100, Math.max(1, deadline - Date.now())));
       }

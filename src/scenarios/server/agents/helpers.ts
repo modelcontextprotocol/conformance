@@ -212,27 +212,40 @@ export async function agentsGet(
   }
 }
 
-/** Every tool `tools/list` serves, following cursors. */
+/**
+ * Every tool `tools/list` serves, following cursors. `truncated` means the
+ * walk was cut off because the server kept answering with a cursor (or
+ * repeated one), so a tool missing from `tools` may sit on an unread page.
+ */
 export async function toolsListAll(
   conn: Connection,
   maxPages = 50
-): Promise<Record<string, unknown>[] | RpcFailure> {
-  const out: Record<string, unknown>[] = [];
+): Promise<
+  | { tools: Record<string, unknown>[]; truncated: boolean; pages: number }
+  | { error: RpcFailure }
+> {
+  const tools: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
   let cursor: string | undefined;
   for (let i = 0; i < maxPages; i++) {
     let res: { tools?: unknown; nextCursor?: unknown };
     try {
       res = await conn.request('tools/list', cursor ? { cursor } : {});
     } catch (err) {
-      return toRpcFailure(err);
+      return { error: toRpcFailure(err) };
     }
     for (const t of Array.isArray(res.tools) ? res.tools : []) {
-      if (isObject(t)) out.push(t);
+      if (isObject(t)) tools.push(t);
     }
-    if (typeof res.nextCursor !== 'string' || res.nextCursor === '') break;
-    cursor = res.nextCursor;
+    const next = res.nextCursor;
+    if (typeof next !== 'string' || next === '') {
+      return { tools, truncated: false, pages: i + 1 };
+    }
+    if (seen.has(next)) return { tools, truncated: true, pages: i + 1 };
+    seen.add(next);
+    cursor = next;
   }
-  return out;
+  return { tools, truncated: true, pages: maxPages };
 }
 
 /**
@@ -264,9 +277,13 @@ export async function askControl(
  */
 export async function fixtureNames(
   conn: Connection,
-  tools: Record<string, unknown>[]
+  tools: Record<string, unknown>[],
+  truncated = false
 ): Promise<{ hiddenAgent?: string; brokenAgent?: string } | undefined> {
-  if (!tools.some((t) => t.name === CONTROL_FIXTURE)) return undefined;
+  // A truncated tools/list may hide the control, so call it anyway.
+  if (!truncated && !tools.some((t) => t.name === CONTROL_FIXTURE)) {
+    return undefined;
+  }
   const text = await askControl(conn, CONTROL_FIXTURE, {});
   if (text === undefined) return undefined;
   try {
