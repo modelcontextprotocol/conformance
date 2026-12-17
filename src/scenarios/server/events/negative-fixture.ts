@@ -456,6 +456,13 @@ export interface EventsFixtureOptions {
   tenants?: TenantBehaviour;
   /** Expose the per-subscription webhook envelope controls. */
   webhookEnvelopeControls?: WebhookEnvelopeControls;
+  /** Optional, URL-scoped retry scheduler diagnostic control. */
+  webhookRetryControl?:
+    | 'bounded'
+    | 'ignore-count'
+    | 'ignore-elapsed'
+    | 'decline'
+    | 'no-terminal';
   /**
    * One event type without replay: its streams confirm with `cursor: null`,
    * and `events_conformance_yield_gap` is exposed. For that type the control
@@ -566,6 +573,7 @@ export async function startEventsFixture(
   let generation = 1;
   /** The last non-2xx status each callback URL answered, cleared by a 2xx. */
   const lastFailureByUrl = new Map<string, number>();
+  const retryPolicies = new Map<string, FixtureRetryPolicy>();
   /** `deliveryStatus` for a refresh, when the fixture reports it at all. */
   const deliveryStatusFor = (
     refreshing: boolean,
@@ -716,6 +724,12 @@ export async function startEventsFixture(
           { name: 'events_conformance_subscription_exists', inputSchema: obj }
         );
       }
+      if (opts.webhookRetryControl) {
+        tools.push({
+          name: 'events_conformance_webhook_retry',
+          inputSchema: obj
+        });
+      }
       if (opts.webhookEnvelopeControls?.gap) {
         tools.push({
           name: 'events_conformance_webhook_gap',
@@ -732,6 +746,53 @@ export async function startEventsFixture(
         send({ tools });
         return;
       }
+    }
+
+    if (
+      method === 'tools/call' &&
+      opts.webhookRetryControl &&
+      params.name === 'events_conformance_webhook_retry'
+    ) {
+      const args = (params.arguments ?? {}) as Record<string, unknown>;
+      const url = typeof args.url === 'string' ? args.url : '';
+      const answer = (value: string) =>
+        send({ content: [{ type: 'text', text: value }] });
+      if (
+        args.op === 'configure' &&
+        url &&
+        opts.webhookRetryControl !== 'decline' &&
+        typeof args.maxAttempts === 'number' &&
+        Number.isSafeInteger(args.maxAttempts) &&
+        args.maxAttempts > 0 &&
+        typeof args.maxElapsedMs === 'number' &&
+        Number.isFinite(args.maxElapsedMs) &&
+        args.maxElapsedMs > 0 &&
+        typeof args.retryGapMs === 'number' &&
+        Number.isFinite(args.retryGapMs) &&
+        args.retryGapMs > 0
+      ) {
+        retryPolicies.set(url, {
+          maxAttempts: args.maxAttempts,
+          maxElapsedMs: args.maxElapsedMs,
+          retryGapMs: args.retryGapMs,
+          mode: opts.webhookRetryControl,
+          terminal: new Map()
+        });
+        answer('ok');
+        return;
+      }
+      if (args.op === 'status' && typeof args.webhookId === 'string') {
+        const state = retryPolicies.get(url)?.terminal.get(args.webhookId);
+        answer(JSON.stringify(state ?? { state: 'pending' }));
+        return;
+      }
+      if (args.op === 'clear') {
+        retryPolicies.delete(url);
+        answer('ok');
+        return;
+      }
+      fail(-32602, 'Retry diagnostic control declined');
+      return;
     }
 
     if (
@@ -1288,7 +1349,9 @@ export async function startEventsFixture(
           (status) => {
             if (status >= 200 && status < 300) lastFailureByUrl.delete(url);
             else lastFailureByUrl.set(url, status);
-          }
+          },
+          retryPolicies.get(url),
+          () => subscriptions.get(effectiveKey) === held
         ).finally(() => inFlight.delete(run));
         inFlight.add(run);
       }
@@ -1625,13 +1688,30 @@ async function challengeCallback(
  * refuse or vanish mid-run by design, and a fixture that threw here would fail
  * the test rather than the check under test.
  */
+type FixtureRetryPolicy = {
+  maxAttempts: number;
+  maxElapsedMs: number;
+  retryGapMs: number;
+  mode: NonNullable<EventsFixtureOptions['webhookRetryControl']>;
+  terminal: Map<
+    string,
+    {
+      state: 'exhausted';
+      reason: 'attempts' | 'elapsed';
+      attempts: number;
+    }
+  >;
+};
+
 async function deliverToCallback(
   url: string,
   secret: unknown,
   subscriptionId: string,
   eventName: string,
   behaviour: DeliveryBehaviour,
-  onStatus?: (status: number) => void
+  onStatus?: (status: number) => void,
+  retryPolicy?: FixtureRetryPolicy,
+  isSubscribed?: () => boolean
 ): Promise<void> {
   let gone = false;
   const key =
@@ -1666,11 +1746,40 @@ async function deliverToCallback(
     body: string,
     opts: { retryable?: boolean } = {}
   ): Promise<void> => {
-    const attempts = Math.max(1, behaviour.attempts ?? 3);
+    // The test-only policy overrides limits in the normal delivery loop.
+    // Keep defective controls finite as well, so they cannot leak a task.
+    const policy = retryPolicy;
+    const attempts = policy
+      ? policy.mode === 'ignore-count'
+        ? 100
+        : policy.maxAttempts
+      : Math.max(1, behaviour.attempts ?? 3);
+    const gap = policy?.retryGapMs ?? behaviour.retryGapMs ?? RETRY_GAP_MS;
+    const started = Date.now();
+    const exhausted = (reason: 'attempts' | 'elapsed', count: number) => {
+      if (policy && policy.mode !== 'no-terminal') {
+        policy.terminal.set(webhookId, {
+          state: 'exhausted',
+          reason,
+          attempts: count
+        });
+      }
+    };
     let stamp = String(Math.floor(Date.now() / 1000));
     let target = url;
 
     for (let attempt = 1; attempt <= attempts; attempt++) {
+      // Cancelling the diagnostic subscription is not retry exhaustion.
+      if (policy && isSubscribed?.() === false) return;
+      if (
+        attempt > 1 &&
+        policy &&
+        policy.mode !== 'ignore-elapsed' &&
+        Date.now() - started >= policy.maxElapsedMs
+      ) {
+        exhausted('elapsed', attempt - 1);
+        return;
+      }
       if (attempt > 1 && !behaviour.staleRetrySignature) {
         stamp = String(Math.floor(Date.now() / 1000));
       }
@@ -1704,10 +1813,20 @@ async function deliverToCallback(
         return;
       }
       if (opts.retryable === false) return;
-      if (attempt === attempts) return;
-      await new Promise((resolve) =>
-        setTimeout(resolve, behaviour.retryGapMs ?? RETRY_GAP_MS)
-      );
+      if (policy && isSubscribed?.() === false) return;
+      if (attempt === attempts) {
+        exhausted('attempts', attempt);
+        return;
+      }
+      if (
+        policy &&
+        policy.mode !== 'ignore-elapsed' &&
+        Date.now() - started + gap >= policy.maxElapsedMs
+      ) {
+        exhausted('elapsed', attempt);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, gap));
     }
   };
 
@@ -1771,6 +1890,8 @@ async function deliverToCallback(
   }
   if (behaviour.sendEvent !== false && !behaviour.eventBeforeVerification) {
     await postEvent();
+    // The diagnostic probe tracks one message, not unrelated follow-up events.
+    if (retryPolicy) return;
     for (let i = 0; i < (behaviour.followUpEvents ?? 0); i++) {
       await new Promise((resolve) => setTimeout(resolve, FOLLOW_UP_GAP_MS));
       if (behaviour.stopAfterGone && gone) break;

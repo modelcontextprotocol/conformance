@@ -44,6 +44,7 @@ import {
   eventsListAll,
   EVENTS_CONTROL_ALLOW_CALLBACK_ORIGIN,
   EVENTS_CONTROL_WEBHOOK_GAP,
+  EVENTS_CONTROL_WEBHOOK_RETRY,
   EVENTS_CONTROL_WEBHOOK_TERMINATE,
   askControl,
   hasControl,
@@ -132,6 +133,7 @@ const DELIVERY_IDS = [
   'sep-3415-delivery-subscription-id-header',
   'sep-3415-delivery-signature-formula',
   'sep-3415-delivery-retry-regenerates-signature',
+  'sep-3415-delivery-retry-observed',
   'sep-3415-delivery-dual-sign-on-rotation',
   'sep-3415-delivery-body-size',
   'sep-3415-delivery-413-non-retryable',
@@ -537,7 +539,13 @@ export class EventsWebhookDeliveryScenario implements ClientScenario {
             .map((d) => d.headers['webhook-id'])
         ).size >= 2;
       checks.push(
-        ...(await this.retryChecks(receiver, subscribe, release, periodic))
+        ...(await this.retryChecks(
+          conn,
+          receiver,
+          subscribe,
+          release,
+          periodic
+        ))
       );
       // Last, because terminating ends the subscription everything above
       // delivered to. The envelope rows grade from what arrived after, so the
@@ -1460,8 +1468,180 @@ export class EventsWebhookDeliveryScenario implements ClientScenario {
     }
   }
 
-  /** Retries: fresh signatures, a bound, and the two non-retryable statuses. */
+  /**
+   * Retry exhaustion is different from observing a retry. Exercise each bound
+   * independently, and require terminal evidence from the optional fixture
+   * control in addition to the receiver's observations.
+   */
+  private async retryExhaustionCheck(
+    conn: Connection,
+    receiver: Receiver,
+    subscribe: (
+      url: string
+    ) => Promise<{ id?: unknown } | { error: JsonRpcError }>,
+    release: (url: string) => Promise<void>
+  ): Promise<ConformanceCheck> {
+    const id = 'sep-3415-delivery-retries-bounded';
+    const description =
+      'Servers SHOULD cap both the attempt count and the elapsed retry window.';
+    const unknown = (reason: string) =>
+      untestableCheck(
+        id,
+        id,
+        description,
+        reason,
+        [EVENTS_SPEC_REF],
+        'WARNING'
+      );
+    const tool = EVENTS_CONTROL_WEBHOOK_RETRY;
+    if (!(await hasControl(conn, tool))) {
+      return unknown(`Retry exhaustion needs the optional ${tool} control.`);
+    }
+
+    // One profile exhausts the count first, the other the elapsed window.
+    const policies = [
+      {
+        reason: 'attempts',
+        maxAttempts: 3,
+        maxElapsedMs: 5000,
+        retryGapMs: 300
+      },
+      {
+        reason: 'elapsed',
+        maxAttempts: 20,
+        maxElapsedMs: 1100,
+        retryGapMs: 300
+      }
+    ] as const;
+    const results: { reason: string; attempts: number; elapsedMs: number }[] =
+      [];
+    const problems: string[] = [];
+    const missing: string[] = [];
+
+    for (const policy of policies) {
+      const path = `/retry-exhaustion-${policy.reason}-${Date.now()}`;
+      const url = this.callbackFor(receiver, path);
+      receiver.behave(path, { kind: 'always-fail', status: 503 });
+      const { maxAttempts, maxElapsedMs, retryGapMs } = policy;
+      let subscribed = false;
+      try {
+        const configured = await askControl(conn, tool, {
+          op: 'configure',
+          url,
+          maxAttempts,
+          maxElapsedMs,
+          retryGapMs
+        });
+        if (configured !== 'ok') {
+          missing.push(`${policy.reason}: retry policy was not acknowledged.`);
+          continue;
+        }
+        const sub = await subscribe(url);
+        if ('error' in sub) {
+          missing.push(`${policy.reason}: callback subscription was refused.`);
+          continue;
+        }
+        subscribed = true;
+        const first = await receiver.waitFor(path, isEvent, DELIVERY_WAIT_MS);
+        const webhookId = first?.headers['webhook-id'];
+        if (!first || !webhookId || typeof first.json?.eventId !== 'string') {
+          missing.push(`${policy.reason}: no identifiable event arrived.`);
+          continue;
+        }
+
+        // Do not infer exhaustion from silence. Once terminal evidence arrives,
+        // leave the callback live for at least two further retry intervals.
+        const graceMs = 2 * retryGapMs + 200;
+        const deadline = Date.now() + maxElapsedMs + graceMs;
+        let terminal: Record<string, unknown> | undefined;
+        const attempts = () =>
+          receiver
+            .on(path)
+            .filter(
+              (d) =>
+                isEvent(d) &&
+                d.headers['webhook-id'] === webhookId &&
+                d.json?.eventId === first.json?.eventId &&
+                d.respondedStatus === 503
+            );
+        const elapsed = (seen: ReceivedDelivery[]) =>
+          (seen[seen.length - 1]?.atMs ?? first.atMs) - first.atMs;
+
+        while (Date.now() < deadline) {
+          const seen = attempts();
+          if (seen.length > maxAttempts || elapsed(seen) > maxElapsedMs + 200) {
+            break;
+          }
+          const raw = await askControl(conn, tool, {
+            op: 'status',
+            url,
+            webhookId
+          });
+          try {
+            const status: unknown =
+              raw === undefined ? undefined : JSON.parse(raw);
+            if (isObject(status) && status.state === 'exhausted') {
+              terminal = status;
+              await new Promise((resolve) => setTimeout(resolve, graceMs));
+              break;
+            }
+          } catch {
+            // Malformed diagnostic data cannot establish exhaustion.
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const seen = attempts();
+        const elapsedMs = elapsed(seen);
+        results.push({
+          reason: policy.reason,
+          attempts: seen.length,
+          elapsedMs
+        });
+        if (seen.length > maxAttempts || elapsedMs > maxElapsedMs + 200) {
+          problems.push(
+            `${policy.reason}: observed ${seen.length} attempts over ${elapsedMs}ms (configured ${maxAttempts} attempts / ${maxElapsedMs}ms).`
+          );
+        } else if (
+          !terminal ||
+          terminal.attempts !== seen.length ||
+          seen.length < 2
+        ) {
+          missing.push(
+            `${policy.reason}: matching retry-exhaustion evidence was not observed.`
+          );
+        } else if (
+          terminal.reason !== policy.reason ||
+          (policy.reason === 'attempts' && seen.length !== maxAttempts)
+        ) {
+          missing.push(
+            `${policy.reason}: the intended limit did not independently bind.`
+          );
+        }
+      } finally {
+        // Release before clearing the URL-scoped policy.
+        try {
+          if (subscribed) await release(url);
+        } finally {
+          await askControl(conn, tool, { op: 'clear', url });
+        }
+      }
+    }
+
+    if (problems.length) {
+      return eventsCheck(id, description, 'WARNING', {
+        errorMessage: problems.join(' '),
+        details: { probes: results }
+      });
+    }
+    if (missing.length) return unknown(missing.join(' '));
+    return eventsCheck(id, description, 'SUCCESS', {
+      details: { probes: results }
+    });
+  }
+
+  /** Retries: observed retries, fresh signatures, exhaustion and non-retryable statuses. */
   private async retryChecks(
+    conn: Connection,
     receiver: Receiver,
     subscribe: (
       url: string
@@ -1484,7 +1664,7 @@ export class EventsWebhookDeliveryScenario implements ClientScenario {
         ...untestableAll(
           [
             'sep-3415-delivery-retry-regenerates-signature',
-            'sep-3415-delivery-retries-bounded'
+            'sep-3415-delivery-retry-observed'
           ],
           `The retry probe could not be subscribed (${sub.error.code} ${sub.error.message}).`
         )
@@ -1500,24 +1680,36 @@ export class EventsWebhookDeliveryScenario implements ClientScenario {
         await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
         const attempts = receiver.on(flaky);
         const byId = new Map<string, ReceivedDelivery[]>();
-        for (const a of attempts) {
-          const id = a.headers['webhook-id'] ?? '';
-          byId.set(id, [...(byId.get(id) ?? []), a]);
+        for (const a of attempts.filter(isEvent)) {
+          const id = a.headers['webhook-id'];
+          if (!id || typeof a.json?.eventId !== 'string') continue;
+          const key = JSON.stringify([id, a.json.eventId]);
+          byId.set(key, [...(byId.get(key) ?? []), a]);
         }
-        const retried = [...byId.values()].find((group) => group.length > 1);
+        const retried = [...byId.values()].find(
+          (group) => group.length > 1 && group[0].respondedStatus === 503
+        );
 
         if (!retried) {
           out.push(
             ...untestableAll(
               [
                 'sep-3415-delivery-retry-regenerates-signature',
-                'sep-3415-delivery-retries-bounded'
+                'sep-3415-delivery-retry-observed'
               ],
               `A callback answering 503 received ${attempts.length} attempt(s), none of them a retry of the same \`webhook-id\`, so retry behaviour could not be observed.`,
               'WARNING'
             )
           );
         } else {
+          out.push(
+            eventsCheck(
+              'sep-3415-delivery-retry-observed',
+              'An event is retried after a retryable HTTP failure.',
+              'SUCCESS',
+              { details: { attempts: retried.length } }
+            )
+          );
           const stamps = retried.map(
             (a) => a.headers['webhook-timestamp'] ?? ''
           );
@@ -1579,28 +1771,15 @@ export class EventsWebhookDeliveryScenario implements ClientScenario {
               )
             );
           }
-          out.push(
-            retried.length <= 6
-              ? eventsCheck(
-                  'sep-3415-delivery-retries-bounded',
-                  'Retries are bounded: servers SHOULD cap both the attempt count and the elapsed retry window.',
-                  'SUCCESS',
-                  { details: { attempts: retried.length } }
-                )
-              : eventsCheck(
-                  'sep-3415-delivery-retries-bounded',
-                  'Retries are bounded: servers SHOULD cap both the attempt count and the elapsed retry window (for example, 3–5 attempts over no more than 10–15 minutes).',
-                  'WARNING',
-                  {
-                    errorMessage: `One event was attempted ${retried.length} times within the observation window, past the 3–5 the document suggests.`
-                  }
-                )
-          );
         }
       } finally {
         await release(flakyUrl);
       }
     }
+
+    out.push(
+      await this.retryExhaustionCheck(conn, receiver, subscribe, release)
+    );
 
     // 410 Gone and 413 Payload Too Large are both non-retryable. The 410 probe
     // also grades that the subscription outlives it, and the 413 probe, whose

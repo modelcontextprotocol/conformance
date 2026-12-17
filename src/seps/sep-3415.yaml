@@ -90,8 +90,10 @@
 #   excluded receiver row scoping `eventId` dedup to the subscription.
 #   No row quoted the removed JWKS or egress text.
 #
-# coverage: 134 declared checks plus 40 excluded rows, and every declared
-#   check is emitted by a scenario. On 2026-11-30
+# coverage: 135 declared checks plus 40 excluded rows, and every declared
+#   check is emitted by a scenario. On 2026-12-03
+#   sep-3415-delivery-retry-observed was added to distinguish retry occurrence
+#   from bounded exhaustion (conformance PR 521 review). On 2026-11-30
 #   sep-3415-mcp-method-mismatch-rejected was added after the conformance
 #   PR 521 review: a named events/* request whose Mcp-Method names another
 #   method is rejected like an Mcp-Name mismatch. On 2026-11-08
@@ -201,7 +203,7 @@
 #     webhook.ts (events-webhook), 28 rows — sep-3415-subscribe-*,
 #       sep-3415-ttl-*, sep-3415-unsubscribe-*, sep-3415-error-unsupported, and
 #       sep-3415-result-type-complete on the subscribe and unsubscribe results.
-#     webhook-delivery.ts (events-webhook-delivery), 29 rows —
+#     webhook-delivery.ts (events-webhook-delivery), 30 rows —
 #       sep-3415-delivery-*, sep-3415-verification-*, sep-3415-ssrf-*,
 #       sep-3415-envelope-* and sep-3415-error-callback-endpoint-error, graded
 #       from an HTTP receiver the harness runs. The receiver publishes
@@ -863,6 +865,11 @@ requirements:
     url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#webhook-security
   - check: sep-3415-delivery-410-non-retryable
     text: 'The server MUST treat `410` as a non-retryable failure for that delivery (like `413`, see [Delivery profile](#webhook-security)), without affecting the subscription itself.'
+    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#webhook-event-delivery
+  # Retry observation covers the occurrence of a retry after a retryable
+  # response, not the backoff strategy or the exhaustion policy.
+  - check: sep-3415-delivery-retry-observed
+    text: 'The server retries each event independently, with exponential backoff, on non-`2xx` responses.'
     url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#webhook-event-delivery
   - check: sep-3415-delivery-retries-bounded
     text: 'Servers SHOULD cap both the attempt count and the elapsed retry window, for example 3 to 5 attempts spread over no more than 10 to 15 minutes, and SHOULD NOT retry indefinitely.'
