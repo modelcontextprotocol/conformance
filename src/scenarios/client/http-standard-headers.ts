@@ -12,13 +12,29 @@
  */
 
 import http from 'http';
-import { ConformanceCheck } from '../../types.js';
+import {
+  ConformanceCheck,
+  DRAFT_SPEC_VERSION,
+  specVersionAtLeast
+} from '../../types.js';
 import { BaseHttpScenario } from './http-base.js';
+import { untestableCheck } from '../untestable.js';
 
 const SPEC_REFERENCE = {
   id: 'SEP-2243-Standard-Headers',
   url: 'https://modelcontextprotocol.io/specification/draft/basic/transports#standard-mcp-request-headers'
 };
+
+const SEP_3609_SPEC_REFERENCES = [
+  {
+    id: 'MCP-Streamable-HTTP-Security',
+    url: 'https://modelcontextprotocol.io/specification/draft/basic/transports/streamable-http'
+  },
+  {
+    id: 'SEP-3609',
+    url: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3609'
+  }
+];
 
 export class HttpStandardHeadersScenario extends BaseHttpScenario {
   name = 'http-standard-headers';
@@ -29,6 +45,8 @@ export class HttpStandardHeadersScenario extends BaseHttpScenario {
   private methodHeaderChecks = new Map<string, boolean>();
   // Track which Mcp-Name checks have been recorded
   private nameHeaderChecks = new Map<string, boolean>();
+  // Content-Type of every POST the client sent, in arrival order (SEP-3609)
+  private postContentTypes: Array<string | undefined> = [];
 
   getChecks(): ConformanceCheck[] {
     // Build a fresh array each call so getChecks() is idempotent — the runner
@@ -79,7 +97,78 @@ export class HttpStandardHeadersScenario extends BaseHttpScenario {
       }
     }
 
+    // SEP-3609 is in the draft only. The runners do not filter checks by a
+    // per-check `source`, so the check is left out below the draft here.
+    if (specVersionAtLeast(this.specVersion, DRAFT_SPEC_VERSION)) {
+      result.push(this.contentTypeCheck());
+    }
+
     return result;
+  }
+
+  protected handleRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse
+  ): void {
+    // Recorded here, before the base class parses the body, so that
+    // server/discover and unparseable POSTs are counted too.
+    if (req.method === 'POST') {
+      this.postContentTypes.push(req.headers['content-type']);
+    }
+    super.handleRequest(req, res);
+  }
+
+  /**
+   * One check over every POST of the run: a client that sends the right
+   * Content-Type on its first request and another on a later one still fails.
+   */
+  private contentTypeCheck(): ConformanceCheck {
+    const id = 'sep-3609-client-content-type';
+    const name = 'ClientPostContentType';
+    const description =
+      'Client sends every POST request with Content-Type: application/json';
+
+    if (this.postContentTypes.length === 0) {
+      return untestableCheck(
+        id,
+        name,
+        description,
+        'the client sent no POST request',
+        SEP_3609_SPEC_REFERENCES
+      );
+    }
+
+    // Parameters (e.g. charset) are ignored; only the media type is compared.
+    const offending = this.postContentTypes.filter(
+      (contentType) =>
+        (contentType ?? '').split(';')[0].trim().toLowerCase() !==
+        'application/json'
+    );
+
+    return {
+      id,
+      name,
+      description,
+      status: offending.length === 0 ? 'SUCCESS' : 'FAILURE',
+      timestamp: new Date().toISOString(),
+      errorMessage:
+        offending.length === 0
+          ? undefined
+          : `${offending.length} of ${this.postContentTypes.length} POST request(s) did not use Content-Type: application/json (sent: ${[
+              ...new Set(
+                offending.map((contentType) => contentType ?? '(missing)')
+              )
+            ].join(
+              ', '
+            )}). Clients MUST send POST requests with Content-Type: application/json.`,
+      specReferences: SEP_3609_SPEC_REFERENCES,
+      details: {
+        postCount: this.postContentTypes.length,
+        offendingContentTypes: offending.map(
+          (contentType) => contentType ?? null
+        )
+      }
+    };
   }
 
   protected handlePost(
