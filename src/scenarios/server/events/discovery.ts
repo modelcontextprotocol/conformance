@@ -384,15 +384,32 @@ export class EventsDiscoveryScenario implements ClientScenario {
       }
       undeclaredProbe = probe;
       checks.push(
-        eventsCheck(
-          'sep-3415-capability-events-object',
-          capDescription,
-          'FAILURE',
-          {
-            errorMessage: `Server answers \`${EVENTS_LIST_METHOD}\` but declares no \`capabilities.extensions["${EVENTS_EXTENSION_ID}"]\`. A client that follows the spec reads capabilities to decide whether to call it, so this surface is unreachable.`,
-            details: { extensionId: EVENTS_EXTENSION_ID, declared: false }
-          }
-        )
+        'error' in probe
+          ? // It declared nothing and errored with something other than
+            // -32601, so nothing shows it serves events. The fallback row
+            // grades the wrong code, and fails.
+            eventsCheck(
+              'sep-3415-capability-events-object',
+              capDescription,
+              'SKIPPED',
+              {
+                errorMessage: `Server declares no \`capabilities.extensions["${EVENTS_EXTENSION_ID}"]\`, and \`${EVENTS_LIST_METHOD}\` answered ${probe.error.code} ${probe.error.message} rather than a catalog, so nothing shows it serves events. sep-3415-fallback-method-not-found grades that answer.`,
+                details: {
+                  extensionId: EVENTS_EXTENSION_ID,
+                  declared: false,
+                  code: probe.error.code
+                }
+              }
+            )
+          : eventsCheck(
+              'sep-3415-capability-events-object',
+              capDescription,
+              'FAILURE',
+              {
+                errorMessage: `Server answers \`${EVENTS_LIST_METHOD}\` with a catalog but declares no \`capabilities.extensions["${EVENTS_EXTENSION_ID}"]\`. A client that follows the spec reads capabilities to decide whether to call it, so this surface is unreachable.`,
+                details: { extensionId: EVENTS_EXTENSION_ID, declared: false }
+              }
+            )
       );
     } else if (isObject(value)) {
       checks.push(

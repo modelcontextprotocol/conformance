@@ -536,6 +536,11 @@ export interface EventsFixtureOptions {
   /** Answer `events/list` with this JSON-RPC error instead of a result. */
   listError?: JsonRpcErrorShape;
   /**
+   * Answer `events/list` with this bare HTTP status and no JSON-RPC body, the
+   * way a step-up authorization 403 arrives (with `WWW-Authenticate`).
+   */
+  listHttpStatus?: number;
+  /**
    * Poll responses, consumed in order; the last one repeats once exhausted.
    * A `{ error }` entry makes that poll answer with a JSON-RPC error.
    */
@@ -1158,6 +1163,14 @@ export async function startEventsFixture(
     }
 
     if (method === 'events/list') {
+      if (opts.listHttpStatus) {
+        res.writeHead(opts.listHttpStatus, {
+          'WWW-Authenticate':
+            'Bearer error="insufficient_scope", scope="events:read"'
+        });
+        res.end();
+        return;
+      }
       if (opts.listError) {
         fail(opts.listError.code, opts.listError.message);
         return;
