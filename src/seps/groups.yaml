@@ -57,3 +57,11 @@ requirements:
   - check: groups-nested-identical
     text: 'Its `Group` object MUST be identical wherever it appears, and a client MUST register such a group only once.'
     url: https://github.com/modelcontextprotocol/progressive-disclosure-wg/blob/15b2a5cf/seps/0000-progressive-disclosure-groups.md#nested-groups
+
+  # === Client obligations (client scenarios) ===
+  - check: groups-client-no-unadvertised-requests
+    text: 'a client MUST NOT issue them against a server that has not advertised the extension.'
+    url: https://github.com/modelcontextprotocol/progressive-disclosure-wg/blob/15b2a5cf/seps/0000-progressive-disclosure-groups.md#extension-negotiation
+  - check: groups-client-cycle-halts
+    text: 'Cycles are permitted. The extension does not require servers to avoid them, and a cycle may also come from a buggy or untrusted server, so a client MUST NOT recurse indefinitely when it encounters one.'
+    url: https://github.com/modelcontextprotocol/progressive-disclosure-wg/blob/15b2a5cf/seps/0000-progressive-disclosure-groups.md#nested-groups
