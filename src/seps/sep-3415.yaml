@@ -100,8 +100,14 @@
 #   excluded receiver row scoping `eventId` dedup to the subscription.
 #   No row quoted the removed JWKS or egress text.
 #
-# coverage: 135 declared checks plus 40 excluded rows, and every declared
-#   check is emitted by a scenario. On 2026-12-03
+# coverage: 138 declared checks plus 50 excluded rows, and every declared
+#   check is emitted by a scenario. On 2026-12-17 the re-pin to the ext-events
+#   Beta page added sep-3415-stream-heartbeat-granted (Final's negotiated
+#   heartbeat, 3730a6f0) and the two sep-3415-mcp-param-* rows (Final's
+#   x-mcp-header arguments, e1794032), and listed ten new keyword sentences
+#   from those two commits as excluded: four client obligations, two
+#   deployment and policy SHOULDs, three MAYs, and the clamp sentence that no
+#   wire shows. On 2026-12-03
 #   sep-3415-delivery-retry-observed was added to distinguish retry occurrence
 #   from bounded exhaustion (conformance PR 521 review). On 2026-11-30
 #   sep-3415-mcp-method-mismatch-rejected was added after the conformance
@@ -181,8 +187,10 @@
 #
 # backing_scenarios: server ClientScenarios under src/scenarios/server/events/
 #   emit the check IDs below (a row is "tested" once a scenario emits its ID;
-#   see src/traceability/). All five now exist and together emit 126 of the 137
-#   rows. sep-3415-result-type-complete is emitted by four of them (discovery,
+#   see src/traceability/). All five now exist and together emit every
+#   declared row. The sep-3415-mcp-name-*, sep-3415-mcp-method-* and
+#   sep-3415-mcp-param-* rows come from poll, push and webhook, each probing
+#   the methods it sends. sep-3415-result-type-complete is emitted by four of them (discovery,
 #   poll, push and webhook), each grading the results it already holds, so it
 #   counts once here and once in each scenario below:
 #     discovery.ts (events-discovery), 17 rows — the three capability rows, the
@@ -202,7 +210,7 @@
 #       sep-3415-error-invalid-params, which rides the same probe as
 #       sep-3415-poll-invalid-arguments, plus sep-3415-result-type-complete on
 #       the bootstrap poll.
-#     push.ts (events-push), 19 rows — the sep-3415-stream-* rows plus
+#     push.ts (events-push), 20 rows — the sep-3415-stream-* rows plus
 #       sep-3415-error-resource-exhausted, graded when a server refuses one of
 #       the three concurrent streams for a quota. It holds a
 #       real SSE stream open through stream.ts, because conn.request() resolves
@@ -979,6 +987,18 @@ requirements:
   # ==========================================================================
 
   # --- Client / host obligations ---
+  - text: 'Clients SHOULD wait a random jitter before reconnecting, so that a server restart does not bring every client back at the same moment.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#lifecycle
+    excluded: client-side obligation; graded by the client suite (sep-3415-client-reconnect-jitter)
+  - text: 'Clients that use the Streamable HTTP transport MUST support the annotation. When `events/poll`, `events/stream`, `events/subscribe` (including each refresh) or `events/unsubscribe` is sent over that transport, the client MUST set an `Mcp-Param-{Name}` header for each annotated property that has a value in `params.arguments`, encoded as the transport describes.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#custom-headers-from-subscription-arguments
+    excluded: client-side obligation; belongs to the client suite
+  - text: 'A client MUST exclude an event type whose annotations violate them from the result of `events/list`, and SHOULD log a warning.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#custom-headers-from-subscription-arguments
+    excluded: client-side obligation; belongs to the client suite
+  - text: 'A client that receives this error SHOULD call `events/list` again and retry with the headers the current `inputSchema` calls for.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#custom-headers-from-subscription-arguments
+    excluded: client-side obligation; belongs to the client suite
   - text: 'The client SHOULD call `events/list` again to refresh its registry of event types.'
     url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#dynamic-event-types
     excluded: client-side obligation; needs a client-conformance scenario set
@@ -1085,6 +1105,21 @@ requirements:
     excluded: a SHOULD about how much content a payload carries, which only the event's own semantics can judge; sep-3415-delivery-body-size grades the observable half (was sep-3415-payload-minimality, moved to excluded in panyam/mcpkit#1535)
 
   # --- Pure MAY / OPTIONAL (handoff disposition: no row) ---
+  - text: "Each side SHOULD keep the interval below the idle timeouts of the intermediaries it knows about, such as the server's load balancer or the client's egress proxy, which commonly close idle connections after 60 to 100 seconds."
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#lifecycle
+    excluded: the intermediaries and their timeouts are deployment facts no harness can see
+  - text: 'Header values are visible to network intermediaries, so servers SHOULD NOT annotate arguments that may hold sensitive data, such as a filter on a sender address.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#custom-headers-from-subscription-arguments
+    excluded: whether an argument holds sensitive data depends on the event type's semantics, which no harness can judge
+  - text: 'The client MAY suggest an interval in milliseconds with `heartbeatMs` in the `events/stream` params.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#lifecycle
+    excluded: pure MAY on the client; the server suite always suggests, and sep-3415-stream-heartbeat-granted grades the answer
+  - text: 'On stdio, the client detects a dead server by end of file on stdout, so the heartbeat only advances the cursor, and a server MAY grant a longer interval there.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#lifecycle
+    excluded: pure MAY, and stdio only; the suite runs over Streamable HTTP
+  - text: 'Clients on other transports MAY ignore the annotation.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#custom-headers-from-subscription-arguments
+    excluded: pure MAY, and off Streamable HTTP; the suite runs over Streamable HTTP
   - text: 'The server honors the suggestion within its own bounds, such as its CPU budget for idle streams or the idle timeout of its load balancer, and otherwise clamps it.'
     url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#lifecycle
     excluded: the bounds are the server's own and never on the wire, so any positive grant is consistent with honoring or clamping; sep-3415-stream-heartbeat-granted grades that a grant is sent
