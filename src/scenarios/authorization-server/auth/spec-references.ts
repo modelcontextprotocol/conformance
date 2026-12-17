@@ -5,6 +5,15 @@ export const SpecReferences: { [key: string]: SpecReference } = {
     id: 'MCP-Authorization-metadata-discovery',
     url: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-server-metadata-discovery'
   },
+  MCP_AUTH_CODE_PROTECTION: {
+    id: 'MCP-Authorization-code-protection',
+    url: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-code-protection'
+  },
+  // 2026-07-28 moved the same requirement into the security considerations page.
+  MCP_AUTH_CODE_PROTECTION_2026_07_28: {
+    id: 'MCP-Authorization-code-protection-2026-07-28',
+    url: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations#authorization-code-protection'
+  },
   OAUTH_2_1_AUTHORIZATION_CODE_GRANT: {
     id: 'OAUTH-2.1-authorization-code-grant',
     url: 'https://www.ietf.org/archive/id/draft-ietf-oauth-v2-1-13.html#section-4.1'
