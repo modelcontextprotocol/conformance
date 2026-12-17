@@ -13,6 +13,10 @@ import {
 import { InitializeScenario } from './client/initialize';
 import { SkillsNoPrefetchScenario } from './client/skills/no-prefetch';
 import { SkillsVerificationScenario } from './client/skills/verification';
+import {
+  GroupsClientCycleScenario,
+  GroupsClientUnadvertisedScenario
+} from './client/groups/groups';
 import { ToolsCallScenario } from './client/tools_call';
 import { ElicitationClientDefaultsScenario } from './client/elicitation-defaults';
 import { SSERetryScenario } from './client/sse-retry';
@@ -357,7 +361,12 @@ const scenariosList: Scenario[] = [
   new SkillsNoPrefetchScenario(),
   new SkillsVerificationScenario('digest'),
   new SkillsVerificationScenario('size'),
-  new SkillsVerificationScenario('frontmatter')
+  new SkillsVerificationScenario('frontmatter'),
+
+  // Groups extension, client side (WG draft). The harness is the server and
+  // grades which groups/* requests the client sends.
+  new GroupsClientUnadvertisedScenario(),
+  new GroupsClientCycleScenario()
 ];
 
 // Core scenarios (tier 1 requirements)
