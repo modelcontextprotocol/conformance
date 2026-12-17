@@ -15,10 +15,12 @@ import {
   type SpecVersion
 } from '../types';
 import type { JSONRPCRequest } from '../spec-types/2025-11-25';
+import { MISSING_REQUIRED_CLIENT_CAPABILITY } from '../spec-types/draft';
 import type { MockServer, RequestHandlers } from './index';
 import { STATELESS_PROTOCOL_VERSIONS } from '../connection/select';
 import { validateWireMessage } from '../validation/wire-schema';
 import { capabilitiesFromHandlers } from './stateful';
+import { JsonRpcError } from '../connection';
 
 /**
  * The required per-request `_meta` keys. `io.modelcontextprotocol/clientInfo`
@@ -181,6 +183,15 @@ export function validateStatelessRequest(
   return { kind: 'route', id, method, params };
 }
 
+export interface StatelessMockOptions {
+  capabilities?: Record<string, unknown>;
+  /** Mount transfer routes before the MCP JSON parser. */
+  mountRoutes?: (app: express.Application) => void;
+  host?: string;
+  /** Redact wire diagnostics even for requests missing capability metadata. */
+  redactWirePayloads?: boolean;
+}
+
 /**
  * When `specVersion` is given (the runner's resolved `--spec-version`), the
  * server accepts exactly that version. Without it, every known stateless
@@ -188,10 +199,14 @@ export function validateStatelessRequest(
  */
 export async function createServerStateless(
   handlers: RequestHandlers,
-  specVersion?: SpecVersion
+  specVersion?: SpecVersion,
+  options: StatelessMockOptions = {}
 ): Promise<MockServer> {
   const recorded: JSONRPCRequest[] = [];
-  const capabilities = capabilitiesFromHandlers(handlers);
+  const capabilities = {
+    ...capabilitiesFromHandlers(handlers),
+    ...options.capabilities
+  };
   const supportedVersions: readonly string[] = specVersion
     ? [protocolVersionFor(specVersion)]
     : STATELESS_PROTOCOL_VERSIONS;
@@ -199,6 +214,7 @@ export async function createServerStateless(
   const schemaVersion: SpecVersion = specVersion ?? LATEST_SPEC_VERSION;
 
   const app = express();
+  options.mountRoutes?.(app);
   app.use(express.json());
 
   app.post('/mcp', async (req, res) => {
@@ -212,7 +228,8 @@ export async function createServerStateless(
     if (body !== undefined) {
       validateWireMessage(schemaVersion, req.body, {
         origin: 'implementation',
-        context: `client request '${body?.method ?? '(unknown)'}' to stateless mock`
+        context: `client request '${body?.method ?? '(unknown)'}' to stateless mock`,
+        redactPayload: options.redactWirePayloads
       });
     }
     if (body?.method && body.method !== 'server/discover') {
@@ -232,7 +249,9 @@ export async function createServerStateless(
       validateWireMessage(schemaVersion, validated, {
         origin: 'harness',
         context: `stateless mock response${method ? ` to '${method}'` : ''}`,
-        requestMethod: method
+        requestMethod: method,
+        request: body,
+        redactPayload: options.redactWirePayloads
       });
       return res.status(status).json(payload);
     };
@@ -264,17 +283,67 @@ export async function createServerStateless(
         method
       );
     } catch (e) {
-      return error(500, -32603, e instanceof Error ? e.message : String(e));
+      if (e instanceof JsonRpcError) {
+        return sendJson(
+          e.code === MISSING_REQUIRED_CLIENT_CAPABILITY ? 400 : 200,
+          {
+            jsonrpc: '2.0',
+            id,
+            error: { code: e.code, message: e.message, data: e.data }
+          }
+        );
+      }
+      const message = options.redactWirePayloads
+        ? 'Internal error.'
+        : e instanceof Error
+          ? e.message
+          : String(e);
+      return error(500, -32603, message);
     }
   });
 
+  if (options.redactWirePayloads) {
+    const handleError: express.ErrorRequestHandler = (
+      error,
+      _req,
+      res,
+      next
+    ) => {
+      const message = 'Could not process the request body.';
+      if (res.headersSent) {
+        next(new Error(message));
+        return;
+      }
+      const status =
+        Number.isInteger(error?.status) &&
+        error.status >= 400 &&
+        error.status < 500
+          ? Number(error.status)
+          : 500;
+      res.status(status).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: status === 400 ? -32700 : -32603, message }
+      });
+    };
+    app.use(handleError);
+  }
+
+  return listenFixture(app, options.host, recorded);
+}
+
+export function listenFixture(
+  app: express.Application,
+  host?: string,
+  recorded: JSONRPCRequest[] = []
+): Promise<MockServer> {
   return new Promise((resolve, reject) => {
-    const httpServer = app.listen(0);
+    const httpServer = host ? app.listen(0, host) : app.listen(0);
     httpServer.on('error', reject);
     httpServer.on('listening', () => {
       const addr = httpServer.address();
       const port = typeof addr === 'object' && addr ? addr.port : 0;
-      const baseUrl = `http://localhost:${port}`;
+      const baseUrl = `http://${host ?? 'localhost'}:${port}`;
       resolve({
         url: `${baseUrl}/mcp`,
         baseUrl,

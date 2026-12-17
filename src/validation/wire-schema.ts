@@ -6,7 +6,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Ajv, type ValidateFunction, type ErrorObject } from 'ajv';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { default as addFormats } from 'ajv-formats';
-import { type ConformanceCheck, type SpecVersion } from '../types';
+import {
+  FILES_EXTENSION_ID,
+  specVersionAtLeast,
+  type ConformanceCheck,
+  type SpecVersion
+} from '../types';
 import { SPEC_SCHEMAS } from '../spec-types/schemas';
 
 export type WireOrigin = 'harness' | 'implementation';
@@ -19,6 +24,11 @@ export interface WireMessageInfo {
   /** For responses: the answered request's method, so the result is validated
    * against its typed result definition. */
   requestMethod?: string;
+  /** The corresponding request, when available, identifies File Uploads
+   * traffic and the extension settings that apply to the response. */
+  request?: unknown;
+  /** Redact the payload even when the message has no extension markers. */
+  redactPayload?: boolean;
 }
 
 export interface WireSchemaViolation {
@@ -56,8 +66,12 @@ const CORE_RESULT_TYPES: ReadonlySet<string> = new Set([
  * resultType values defined by known protocol extensions whose result schema
  * is not vendored here yet; validated against the generic result envelope.
  * - 'task': io.modelcontextprotocol/tasks CreateTaskResult (SEP-2663).
+ * - 'upload_required': io.modelcontextprotocol/files UploadRequiredResult.
  */
-const EXTENSION_RESULT_TYPES: ReadonlySet<string> = new Set(['task']);
+const EXTENSION_RESULT_TYPES: ReadonlySet<string> = new Set([
+  'task',
+  'upload_required'
+]);
 
 interface CompiledSpec {
   defsKey: '$defs' | 'definitions';
@@ -160,12 +174,13 @@ export function specDispatchMaps(specVersion: SpecVersion): {
 
 function formatErrors(
   defName: string,
-  errors: ErrorObject[] | null | undefined
+  errors: ErrorObject[] | null | undefined,
+  redactPayload: boolean
 ): string[] {
   const MAX = 6;
   const formatted = (errors ?? []).map(
     (e) =>
-      `${defName}${e.instancePath || ''}: ${e.message ?? 'invalid'}` +
+      `${defName}${redactPayload ? ' ' + e.schemaPath : e.instancePath}: ${e.message ?? 'invalid'}` +
       (e.keyword === 'const' || e.keyword === 'enum'
         ? ` (${JSON.stringify(e.params)})`
         : '')
@@ -179,17 +194,29 @@ function formatErrors(
   return formatted.length > 0 ? formatted : [`${defName}: invalid`];
 }
 
+export function hasConflictingJsonRpcMembers(message: object): boolean {
+  const hasResult = 'result' in message;
+  const hasError = 'error' in message;
+  return (
+    (hasResult && hasError) || ('method' in message && (hasResult || hasError))
+  );
+}
+
 /** Validate a single JSON-RPC message against the given spec version's schema.
  * Returns `[]` when the message is valid. Pure — does not touch the recorder. */
 export function wireSchemaErrors(
   specVersion: SpecVersion,
   message: unknown,
-  requestMethod?: string
+  requestMethod?: string,
+  options: Pick<WireMessageInfo, 'request' | 'redactPayload'> = {}
 ): string[] {
+  const { request, redactPayload = false } = options;
   const spec = compileSpec(specVersion);
   const validateAgainst = (defName: string, value: unknown): string[] => {
     const validate = spec.validatorFor(defName);
-    return validate(value) ? [] : formatErrors(defName, validate.errors);
+    return validate(value)
+      ? []
+      : formatErrors(defName, validate.errors, redactPayload);
   };
   const firstDef = (...names: string[]): string =>
     names.find((n) => n in spec.defs) ?? names[names.length - 1];
@@ -199,7 +226,9 @@ export function wireSchemaErrors(
     // Limitation: `requestMethod` is forwarded to every element, so batched responses all
     // validate against one result type — no caller sends batched requests today.
     const elementErrors = message.flatMap((m, i) =>
-      wireSchemaErrors(specVersion, m, requestMethod).map((e) => `[${i}] ${e}`)
+      wireSchemaErrors(specVersion, m, requestMethod, options).map(
+        (e) => `[${i}] ${e}`
+      )
     );
     if (elementErrors.length > 0) return elementErrors;
     if (validateAgainst('JSONRPCMessage', message).length > 0) {
@@ -213,6 +242,13 @@ export function wireSchemaErrors(
   const msg = (
     typeof message === 'object' && message !== null ? message : {}
   ) as Record<string, unknown>;
+
+  if (
+    hasConflictingJsonRpcMembers(msg) ||
+    (requestMethod !== undefined && 'method' in msg)
+  ) {
+    return ['JSONRPCMessage: invalid JSON-RPC response envelope'];
+  }
 
   // Classify the message and validate against the most specific definition
   // the schema has for it. The typed definitions include the envelope
@@ -243,6 +279,22 @@ export function wireSchemaErrors(
     // and a failure names the unrecognised value so the cause is obvious.
     const resultType = (msg.result as Record<string, unknown> | null)
       ?.resultType;
+    if (resultType === 'upload_required') {
+      if (
+        requestMethod !== 'tools/call' ||
+        !specVersionAtLeast(specVersion, '2026-07-28')
+      ) {
+        return [
+          'UploadRequiredResult: upload_required requires tools/call on MCP 2026-07-28 or later'
+        ];
+      }
+      const settings = object(fileDeclaration(object(request)?.params));
+      if (request !== undefined && !object(settings?.upload)) {
+        return [
+          'UploadRequiredResult: the tools/call request must declare upload support'
+        ];
+      }
+    }
     const inputRequired =
       resultType === 'input_required' && 'InputRequiredResult' in spec.defs;
     const extensionResult =
@@ -260,11 +312,12 @@ export function wireSchemaErrors(
       resultDefName = spec.resultDefs.get(requestMethod);
     }
     if (resultDefName) {
-      const hint = unrecognisedResultType
-        ? `; resultType '${unrecognisedResultType}' is not a core value or a known extension result (${[...EXTENSION_RESULT_TYPES].map((t) => `'${t}'`).join(', ')}), so it was validated as ${resultDefName}`
-        : '';
-      const typed = validateAgainst(resultDefName, msg.result).map(
-        (e) => `${e} (result of '${requestMethod}')${hint}`
+      const hint =
+        unrecognisedResultType && !redactPayload
+          ? `; resultType '${unrecognisedResultType}' is not a core value or a known extension result (${[...EXTENSION_RESULT_TYPES].map((t) => `'${t}'`).join(', ')}), so it was validated as ${resultDefName}`
+          : '';
+      const typed = validateAgainst(resultDefName, msg.result).map((e) =>
+        redactPayload ? e : `${e} (result of '${requestMethod}')${hint}`
       );
       if (typed.length > 0) return typed;
     }
@@ -287,6 +340,47 @@ export function wireSchemaErrors(
 interface RecorderState {
   violations: WireSchemaViolation[];
   observed: number;
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+}
+
+function containsFileInput(value: unknown): boolean {
+  const pending = [value];
+  const visited = new WeakSet<object>();
+  while (pending.length > 0) {
+    const next = pending.pop();
+    if (!next || typeof next !== 'object' || visited.has(next)) continue;
+    visited.add(next);
+    if ('id' in next && 'mimeType' in next && 'size' in next) return true;
+    for (const child of Object.values(next)) pending.push(child);
+  }
+  return false;
+}
+
+function fileDeclaration(params: unknown): unknown {
+  const meta = object(object(params)?._meta);
+  const capabilities = object(
+    meta?.['io.modelcontextprotocol/clientCapabilities']
+  );
+  return object(capabilities?.extensions)?.[FILES_EXTENSION_ID];
+}
+
+function isFileUploadsMessage(message: unknown): boolean {
+  if (Array.isArray(message)) return message.some(isFileUploadsMessage);
+  const body = object(message);
+  const result = object(body?.result);
+  const params = object(body?.params);
+  return (
+    result?.resultType === 'upload_required' ||
+    (result !== undefined && 'uploads' in result) ||
+    object(result?._meta)?.[FILES_EXTENSION_ID] !== undefined ||
+    fileDeclaration(params) !== undefined ||
+    (body?.method === 'tools/call' && containsFileInput(params?.arguments))
+  );
 }
 
 const recorderStorage = new AsyncLocalStorage<RecorderState>();
@@ -312,14 +406,23 @@ export function validateWireMessage(
 ): void {
   const state = recorder();
   state.observed++;
-  const errors = wireSchemaErrors(specVersion, message, info.requestMethod);
+  const redactPayload =
+    info.redactPayload ||
+    isFileUploadsMessage(info.request) ||
+    isFileUploadsMessage(message);
+  const errors = wireSchemaErrors(specVersion, message, info.requestMethod, {
+    request: info.request,
+    redactPayload
+  });
   if (errors.length > 0) {
     state.violations.push({
       origin: info.origin,
       specVersion,
-      context: info.context,
+      context: redactPayload ? 'File Uploads wire message' : info.context,
       errors,
-      message
+      // Malformed peers can echo transfer secrets in text or error data.
+      // Store the schema diagnostics without retaining the File Uploads payload.
+      message: redactPayload ? '[File Uploads payload redacted]' : message
     });
   }
 }

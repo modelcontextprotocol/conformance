@@ -339,6 +339,34 @@ Run `npx @modelcontextprotocol/conformance list --server` to see all available s
 - **resources-\*** - Resource management scenarios
 - **prompts-\*** - Prompt management scenarios
 
+### File Uploads
+
+The four `file-uploads-*` scenarios cover the [experimental File Uploads extension](https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/8a859b8f268926fe4beb84d78565e7cc6f9fa617/specification/draft/file-uploads.md#reference-implementation) on MCP `2026-07-28`. Run the scenarios by name.
+
+Run the TypeScript client fixtures from the repository root.
+
+```bash
+npm start -- client --scenario file-uploads-client-upload --command "node --import tsx examples/clients/typescript/everything-client.ts"
+npm start -- client --scenario file-uploads-client-download --command "node --import tsx examples/clients/typescript/everything-client.ts"
+```
+
+For an interactive run, omit `--command`. Run the printed `export` commands in Bash or Zsh before you start the client. Pass the printed server URL to the client.
+
+Start the TypeScript server fixture.
+
+```bash
+node --import tsx examples/servers/typescript/file-uploads-server.ts
+```
+
+Set `FILE_UPLOADS_URL` to the URL the fixture prints. Run the server scenarios in a second terminal.
+
+```bash
+npm start -- server --scenario file-uploads-server-upload --url "$FILE_UPLOADS_URL"
+npm start -- server --scenario file-uploads-server-download --url "$FILE_UPLOADS_URL"
+```
+
+The fixtures use TypeScript SDK 2.4.0 for discovery, tool listing, and HTTP transport. Fixture code handles the File Uploads result and file transfers.
+
 ## Running Against an SDK at a Specific Ref
 
 The `sdk` subcommand clones an SDK repository at a given ref, builds it, and runs the **local** conformance build against it. This is the inner-loop tool for scenario authors and the basis for cross-SDK CI. Examples below use `npm start --` so they run from source — no `npm run build` between edits.

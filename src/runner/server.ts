@@ -30,28 +30,32 @@ function formatMarkdown(text: string): string {
  * Bound `scenario.run` so a server that accepts connections but never answers
  * fails one scenario instead of stalling the whole suite.
  *
- * The losing promise is left pending on purpose: a scenario blocked on a socket
- * read has no cancellation channel, so there is nothing to await. Its rejection
- * is swallowed to keep a late failure from surfacing as an unhandled rejection
- * against whichever scenario happens to be running by then.
+ * Cancel probes that honor the scenario signal. The timeout also bounds
+ * scenarios that use a transport without cancellation.
  */
 async function runScenarioBounded(
   run: Promise<ConformanceCheck[]>,
   scenarioName: string,
-  timeout: number
+  timeout: number,
+  deadline: AbortController
 ): Promise<ConformanceCheck[]> {
   const timedOut = Symbol('timed-out');
   let timeoutHandle: NodeJS.Timeout | undefined;
 
-  run.catch(() => {});
-
-  const result = await Promise.race([
-    run,
-    new Promise<typeof timedOut>((resolve) => {
-      timeoutHandle = setTimeout(() => resolve(timedOut), timeout);
-    })
-  ]);
-  clearTimeout(timeoutHandle);
+  let result: ConformanceCheck[] | typeof timedOut;
+  try {
+    result = await Promise.race([
+      run,
+      new Promise<typeof timedOut>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          resolve(timedOut);
+          deadline.abort();
+        }, timeout);
+      })
+    ]);
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
 
   if (result !== timedOut) {
     return result;
@@ -135,16 +139,23 @@ export async function runServerConformanceTest(
     `Running client scenario '${scenarioName}' against server: ${serverUrl}`
   );
 
+  const deadline = new AbortController();
   const ctx: RunContext = {
     serverUrl,
     specVersion: resolvedSpecVersion,
-    connect: (opts) => connectFor(resolvedSpecVersion)(serverUrl, opts)
+    signal: deadline.signal,
+    connect: (opts) =>
+      connectFor(resolvedSpecVersion)(serverUrl, {
+        ...opts,
+        signal: deadline.signal
+      })
   };
   resetWireValidation();
   const checks = await runScenarioBounded(
     scenario.run(ctx),
     scenarioName,
-    timeout
+    timeout,
+    deadline
   );
   checks.push(...wireSchemaChecks(resolvedSpecVersion));
 

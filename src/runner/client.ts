@@ -6,6 +6,7 @@ import {
   ScenarioSource,
   SpecVersion,
   LATEST_SPEC_VERSION,
+  FILES_EXTENSION_ID,
   protocolVersionFor
 } from '../types';
 import {
@@ -27,51 +28,87 @@ export interface ClientExecutionResult {
   timedOut: boolean;
 }
 
+function clientEnvironment(
+  scenarioName: string,
+  specVersion: SpecVersion = LATEST_SPEC_VERSION,
+  context?: Record<string, unknown>
+) {
+  return {
+    MCP_CONFORMANCE_SCENARIO: scenarioName,
+    MCP_CONFORMANCE_PROTOCOL_VERSION: protocolVersionFor(specVersion),
+    // Include the name in the context so clients can parse it by scenario.
+    ...(context && {
+      MCP_CONFORMANCE_CONTEXT: JSON.stringify({
+        name: scenarioName,
+        ...context
+      })
+    })
+  };
+}
+
 async function executeClient(
   command: string,
   scenarioName: string,
   serverUrl: string,
   timeout: number = 30000,
   context?: Record<string, unknown>,
-  specVersion?: SpecVersion
+  specVersion?: SpecVersion,
+  redactOutput = false,
+  signal?: AbortSignal
 ): Promise<ClientExecutionResult> {
+  signal?.throwIfAborted();
   const commandParts = command.split(' ');
   const executable = commandParts[0];
   const args = [...commandParts.slice(1), serverUrl];
 
   let stdout = '';
   let stderr = '';
-  let timedOut = false;
-
-  // Build environment with scenario name and optional context.
-  // We use separate env vars rather than putting scenario in context because:
-  // 1. Scenario is always set, context is only set when there's scenario-specific data
-  // 2. Simpler to read a string vs parsing JSON just to get the scenario name
-  // 3. Semantic separation: scenario identifies "which test", context provides "test data"
-  const env = { ...process.env };
-  env.MCP_CONFORMANCE_SCENARIO = scenarioName;
-  env.MCP_CONFORMANCE_PROTOCOL_VERSION = protocolVersionFor(
-    specVersion ?? LATEST_SPEC_VERSION
-  );
-  if (context) {
-    // Include scenario name in context for discriminated union parsing
-    env.MCP_CONFORMANCE_CONTEXT = JSON.stringify({
-      name: scenarioName,
-      ...context
-    });
-  }
 
   return new Promise((resolve) => {
+    // On POSIX, use a group to stop the shell and its clients together.
+    const processGroup = process.platform !== 'win32';
     const childProcess = spawn(executable, args, {
       shell: true,
-      stdio: 'pipe',
-      env
+      detached: processGroup,
+      stdio: redactOutput ? 'ignore' : 'pipe',
+      env: {
+        ...process.env,
+        ...clientEnvironment(scenarioName, specVersion, context)
+      }
     });
 
+    function finish(exitCode: number, timedOut = false) {
+      clearTimeout(timeoutHandle);
+      signal?.removeEventListener('abort', onAbort);
+      resolve({ exitCode, stdout, stderr, timedOut });
+    }
+
+    function stopClient() {
+      if (processGroup && childProcess.pid !== undefined) {
+        try {
+          process.kill(-childProcess.pid, 'SIGKILL');
+        } catch {
+          childProcess.kill('SIGKILL');
+        }
+      } else {
+        childProcess.kill('SIGKILL');
+      }
+      childProcess.stdin?.destroy();
+      childProcess.stdout?.destroy();
+      childProcess.stderr?.destroy();
+      childProcess.unref();
+    }
+
+    function onAbort() {
+      stopClient();
+      finish(-1);
+    }
+
     const timeoutHandle = setTimeout(() => {
-      timedOut = true;
-      childProcess.kill();
+      stopClient();
+      finish(-1, true);
     }, timeout);
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     if (childProcess.stdout) {
       childProcess.stdout.on('data', (data) => {
@@ -85,24 +122,10 @@ async function executeClient(
       });
     }
 
-    childProcess.on('close', (code) => {
-      clearTimeout(timeoutHandle);
-      resolve({
-        exitCode: code || 0,
-        stdout,
-        stderr,
-        timedOut
-      });
-    });
-
-    childProcess.on('error', (error) => {
-      clearTimeout(timeoutHandle);
-      resolve({
-        exitCode: -1,
-        stdout,
-        stderr: stderr + `\nProcess error: ${error.message}`,
-        timedOut
-      });
+    childProcess.once('close', (code) => finish(code ?? -1));
+    childProcess.once('error', (error) => {
+      if (!redactOutput) stderr += `\nProcess error: ${error.message}`;
+      finish(-1);
     });
   });
 }
@@ -137,13 +160,18 @@ function shouldSkipForSpecVersion(
   return true;
 }
 
+function isFileUploadsScenario(source: ScenarioSource): boolean {
+  return 'extensionId' in source && source.extensionId === FILES_EXTENSION_ID;
+}
+
 export async function runConformanceTest(
   clientCommand: string,
   scenarioName: string,
   timeout: number = 30000,
   outputDir?: string,
   specVersion?: SpecVersion,
-  force = false
+  force = false,
+  signal?: AbortSignal
 ): Promise<{
   checks: ConformanceCheck[];
   clientOutput?: ClientExecutionResult;
@@ -151,6 +179,7 @@ export async function runConformanceTest(
   allowClientError?: boolean;
   skipped?: boolean;
 }> {
+  signal?.throwIfAborted();
   let resultDir: string | undefined;
 
   if (outputDir) {
@@ -187,17 +216,23 @@ export async function runConformanceTest(
   }
 
   try {
+    // Client output can contain File Uploads transfer URLs and request state.
     const clientOutput = await executeClient(
       clientCommand,
       scenarioName,
       urls.serverUrl,
       timeout,
       urls.context,
-      resolvedVersion
+      resolvedVersion,
+      isFileUploadsScenario(scenario.source),
+      signal
     );
+    signal?.throwIfAborted();
 
     // Print stdout/stderr if client exited with nonzero code
-    if (clientOutput.exitCode !== 0) {
+    if (clientOutput.timedOut) {
+      console.error(`\nClient timed out after ${timeout}ms`);
+    } else if (clientOutput.exitCode !== 0) {
       console.error(`\nClient exited with code ${clientOutput.exitCode}`);
       if (clientOutput.stdout) {
         console.error(`\nStdout:\n${clientOutput.stdout}`);
@@ -207,12 +242,24 @@ export async function runConformanceTest(
       }
     }
 
-    if (clientOutput.timedOut) {
-      console.error(`\nClient timed out after ${timeout}ms`);
-    }
-
     const checks = scenario.getChecks();
     checks.push(...wireSchemaChecks(resolvedVersion));
+    if (
+      clientOutput.timedOut ||
+      (clientOutput.exitCode !== 0 && !scenario.allowClientError)
+    ) {
+      checks.push({
+        id: 'client-process-failed',
+        name: 'Client process',
+        description:
+          'The client process exits successfully within the timeout.',
+        status: 'FAILURE',
+        timestamp: new Date().toISOString(),
+        errorMessage: clientOutput.timedOut
+          ? `The client process exceeded ${timeout} ms.`
+          : `The client process failed (${clientOutput.exitCode}).`
+      });
+    }
 
     if (resultDir) {
       await fs.writeFile(
@@ -369,6 +416,16 @@ export async function runInteractiveMode(
   const urls = await scenario.start(ctx);
 
   console.log(`Server URL: ${urls.serverUrl}`);
+  if (isFileUploadsScenario(scenario.source)) {
+    console.log(
+      'Run these commands in a POSIX shell before you start the client.'
+    );
+    const env = clientEnvironment(scenarioName, resolvedVersion, urls.context);
+    for (const [name, value] of Object.entries(env)) {
+      const quotedValue = value.replace(/'/g, "'\\''");
+      console.log(`export ${name}='${quotedValue}'`);
+    }
+  }
   console.log('Press Ctrl+C to stop...');
 
   const handleShutdown = async () => {

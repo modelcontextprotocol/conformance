@@ -124,6 +124,8 @@ export function specVersionAtLeast(
 // (selectable via --suite extensions, never via --spec-version). See #256.
 export type ScenarioSpecTag = SpecVersion | 'extension';
 
+export const FILES_EXTENSION_ID = 'io.modelcontextprotocol/files';
+
 /**
  * Known protocol extensions that this suite has scenarios for.
  * Values are SEP-2133 extension identifiers (the keys used in
@@ -135,7 +137,8 @@ export const EXTENSION_IDS = [
   'io.modelcontextprotocol/auth/dpop',
   'io.modelcontextprotocol/auth/wif',
   'io.modelcontextprotocol/tasks',
-  'io.modelcontextprotocol/skills'
+  'io.modelcontextprotocol/skills',
+  FILES_EXTENSION_ID
 ] as const;
 export type ExtensionId = (typeof EXTENSION_IDS)[number];
 

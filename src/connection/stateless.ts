@@ -27,7 +27,10 @@ import {
   type SpecVersion
 } from '../types';
 import type { JSONRPCNotification } from '../spec-types/2025-11-25';
-import { validateWireMessage } from '../validation/wire-schema';
+import {
+  hasConflictingJsonRpcMembers,
+  validateWireMessage
+} from '../validation/wire-schema';
 import { JsonRpcError, type Connection, type ConnectOptions } from './index';
 
 export interface JsonRpcResponse {
@@ -50,6 +53,9 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
 
 export interface StatelessResponse {
   status: number;
+  requestId: number;
+  /** The HTTP response URL after following redirects. */
+  endpoint: string;
   headers: Headers;
   contentType?: string;
   /** The parsed JSON-RPC message (for SSE: the event matching the request id). */
@@ -251,13 +257,16 @@ export async function sendStatelessRequest(
   options: {
     headers?: Record<string, string>;
     timeoutMs?: number;
+    signal?: AbortSignal;
     specVersion?: SpecVersion;
+    redactWirePayloads?: boolean;
     /** Skip wire-schema validation of the *outgoing request* only (for intentionally
      * malformed traffic). Responses stay validated, with one carve-out: JSON-RPC 2.0
      * requires `id: null` on errors for unprocessable requests, which RequestId forbids. */
     skipValidation?: boolean;
   } = {}
 ): Promise<StatelessResponse> {
+  options.signal?.throwIfAborted();
   const id = nextRequestId++;
   const specVersion = options.specVersion ?? LATEST_SPEC_VERSION;
   const headers = buildStandardHeaders(method, params, {
@@ -273,7 +282,8 @@ export async function sendStatelessRequest(
   if (!options.skipValidation) {
     validateWireMessage(specVersion, request, {
       origin: 'harness',
-      context: `stateless request '${method}'`
+      context: `stateless request '${method}'`,
+      redactPayload: options.redactWirePayloads
     });
   }
   const body = JSON.stringify(request);
@@ -299,15 +309,25 @@ export async function sendStatelessRequest(
     () => controller.abort(),
     options.timeoutMs ?? 10000
   );
+  const signal = options.signal
+    ? AbortSignal.any([controller.signal, options.signal])
+    : controller.signal;
   try {
     const res = await fetch(serverUrl, {
       method: 'POST',
       headers,
       body,
-      signal: controller.signal
+      signal
     });
 
     const contentType = res.headers.get('content-type') ?? undefined;
+    const response = {
+      status: res.status,
+      requestId: id,
+      endpoint: res.url || serverUrl,
+      headers: res.headers,
+      contentType
+    };
 
     if (contentType?.includes('text/event-stream')) {
       // Read the stream incrementally and resolve on the matching response —
@@ -317,13 +337,13 @@ export async function sendStatelessRequest(
         validateWireMessage(specVersion, withNullIdCarveOut(event), {
           origin: 'implementation',
           context: `SSE event during '${method}'`,
-          requestMethod: event === matched ? method : undefined
+          requestMethod: event === matched ? method : undefined,
+          request,
+          redactPayload: options.redactWirePayloads
         });
       }
       return {
-        status: res.status,
-        headers: res.headers,
-        contentType,
+        ...response,
         events,
         body: matched
       };
@@ -336,17 +356,14 @@ export async function sendStatelessRequest(
         validateWireMessage(specVersion, withNullIdCarveOut(parsed), {
           origin: 'implementation',
           context: `response to '${method}'`,
-          requestMethod: method
+          requestMethod: method,
+          request,
+          redactPayload: options.redactWirePayloads
         });
       }
-      return {
-        status: res.status,
-        headers: res.headers,
-        contentType,
-        body: parsed
-      };
+      return { ...response, body: parsed };
     } catch {
-      return { status: res.status, headers: res.headers, contentType, text };
+      return { ...response, text };
     }
   } finally {
     clearTimeout(timeout);
@@ -370,7 +387,7 @@ export async function connectStateless(
   serverUrl: string,
   specVersion: SpecVersion = LATEST_SPEC_VERSION,
   opts: ConnectOptions = {}
-): Promise<Connection> {
+) {
   const notifications: JSONRPCNotification[] = [];
   const capabilities = opts.capabilities ?? DEFAULT_CLIENT_CAPABILITIES;
   const clientInfo = opts.clientInfo ?? CONFORMANCE_CLIENT_INFO;
@@ -379,8 +396,7 @@ export async function connectStateless(
   // connect-time capabilities / clientInfo. We fold them into the
   // request's `_meta` here (the trailing `params._meta` spread in
   // `withRequestMeta` lets us override its defaults) so that
-  // `sendStatelessRequest` and `withRequestMeta` keep their upstream
-  // signatures untouched.
+  // `sendStatelessRequest` can build the final request metadata.
   function withConnectMeta(
     params?: Record<string, unknown>
   ): Record<string, unknown> {
@@ -399,27 +415,61 @@ export async function connectStateless(
     params?: Record<string, unknown>,
     extraHeaders?: Record<string, string>
   ): Promise<StatelessResponse> {
-    return sendStatelessRequest(serverUrl, method, withConnectMeta(params), {
-      specVersion,
-      headers: extraHeaders
-    });
+    try {
+      return await sendStatelessRequest(
+        serverUrl,
+        method,
+        withConnectMeta(params),
+        {
+          specVersion,
+          headers: extraHeaders,
+          redactWirePayloads: opts.redactWirePayloads,
+          signal: opts.signal
+        }
+      );
+    } catch (error) {
+      if (!opts.redactWirePayloads) throw error;
+      throw new Error(`The stateless request for '${method}' failed.`);
+    }
   }
 
   function drainEvents(response: StatelessResponse): void {
     for (const event of response.events ?? []) {
       if (typeof event !== 'object' || event === null) continue;
+      if (hasConflictingJsonRpcMembers(event)) {
+        throw new Error('Expected a JSON-RPC response envelope');
+      }
       if ('method' in event && !('id' in event)) {
         notifications.push(event as JSONRPCNotification);
       } else if ('method' in event && 'id' in event) {
         throw new JsonRpcError(
           -32600,
-          `Server sent request '${(event as { method: string }).method}' on response stream; stateless lifecycle forbids this (use MRTR)`
+          opts.redactWirePayloads
+            ? 'Server sent a request on the stateless response stream.'
+            : `Server sent request '${(event as { method: string }).method}' on response stream; stateless lifecycle forbids this (use MRTR)`
         );
       }
     }
   }
 
   function unwrap<R>(method: string, response: StatelessResponse): R {
+    const { body } = response;
+    if (
+      opts.requireMatchingResponseId &&
+      body !== undefined &&
+      body?.id !== response.requestId
+    ) {
+      throw new Error('JSON-RPC response ID did not match the request ID');
+    }
+    if (
+      body &&
+      typeof body === 'object' &&
+      (hasConflictingJsonRpcMembers(body) ||
+        (opts.requireMatchingResponseId &&
+          (body.jsonrpc !== '2.0' || !('result' in body || 'error' in body))))
+    ) {
+      throw new Error('Expected a JSON-RPC response envelope');
+    }
     const rpcError = response.body?.error;
     // Only a properly-shaped JSON-RPC error becomes a JsonRpcError; anything
     // else (e.g. a proxy's `{"error": "upstream timeout"}`) falls through so
@@ -429,12 +479,20 @@ export async function connectStateless(
       rpcError !== null &&
       typeof rpcError.code === 'number'
     ) {
+      if (opts.redactWirePayloads) {
+        throw new JsonRpcError(
+          rpcError.code,
+          `JSON-RPC error for '${method}'.`
+        );
+      }
       throw new JsonRpcError(rpcError.code, rpcError.message, rpcError.data);
     }
     if (response.body?.result === undefined) {
+      const prefix = `HTTP ${response.status}: expected a JSON-RPC result for '${method}'`;
+      if (opts.redactWirePayloads) throw new Error(prefix);
       throw new Error(
-        `HTTP ${response.status}: ` +
-          `expected a JSON-RPC result for '${method}', got ` +
+        prefix +
+          ', got ' +
           (response.text !== undefined
             ? `non-JSON body (content-type ${response.contentType ?? '(none)'})`
             : response.body !== undefined
@@ -454,14 +512,22 @@ export async function connectStateless(
   // to surface that, not paper over it.
   let discoverPromise: Promise<Record<string, unknown>> | undefined;
 
+  async function requestWithEndpoint<R>(
+    method: string,
+    params?: Record<string, unknown>,
+    extraHeaders?: Record<string, string>
+  ): Promise<{ result: R; endpoint: string }> {
+    const response = await send(method, params, extraHeaders);
+    drainEvents(response);
+    return { result: unwrap<R>(method, response), endpoint: response.endpoint };
+  }
+
   async function request<R>(
     method: string,
     params?: Record<string, unknown>,
     extraHeaders?: Record<string, string>
   ): Promise<R> {
-    const response = await send(method, params, extraHeaders);
-    drainEvents(response);
-    return unwrap<R>(method, response);
+    return (await requestWithEndpoint<R>(method, params, extraHeaders)).result;
   }
 
   return {
@@ -471,6 +537,7 @@ export async function connectStateless(
         request<Record<string, unknown>>('server/discover'));
     },
     request,
+    requestWithEndpoint,
     close: async () => {}
-  };
+  } satisfies Connection;
 }
