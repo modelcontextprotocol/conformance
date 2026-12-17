@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'vitest';
 import { testContext } from '../../../connection/testing';
-import { DRAFT_PROTOCOL_VERSION } from '../../../types';
+import { LATEST_SPEC_VERSION } from '../../../types';
 import { takeWireViolations } from '../../../validation/wire-schema';
 import { AgentsDiscoveryScenario } from './discovery';
 import { AgentsListChangedScenario } from './list-changed';
@@ -27,7 +27,7 @@ async function checksFor(scenario: Scenario, opts: AgentsFixtureOptions) {
   const fixture = await startAgentsFixture(opts);
   try {
     const checks = await scenario.run(
-      testContext(fixture.url, DRAFT_PROTOCOL_VERSION)
+      testContext(fixture.url, LATEST_SPEC_VERSION)
     );
     // Drained so an intentionally malformed response does not trip the global
     // vitest hook; these tests assert on the check, not the wire validator.
@@ -55,7 +55,7 @@ describe('agents discovery: a conformant fixture', () => {
     const fixture = await startAgentsFixture({});
     try {
       const checks = await discovery().run(
-        testContext(fixture.url, DRAFT_PROTOCOL_VERSION)
+        testContext(fixture.url, LATEST_SPEC_VERSION)
       );
       takeWireViolations();
       const ids = checks.map((c) => c.id);

@@ -15,8 +15,8 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
-import { withRequiredDraftResultFields } from '../../../mock-server';
-import { DRAFT_PROTOCOL_VERSION } from '../../../types';
+import { withRequiredResultFields } from '../../../mock-server';
+import { LATEST_SPEC_VERSION } from '../../../types';
 import {
   AGENTS_EXTENSION_ID,
   AGENTS_LIST_CHANGED_FILTER_KEY,
@@ -228,7 +228,7 @@ export async function startAgentsFixture(
         JSON.stringify({
           jsonrpc: '2.0',
           id,
-          result: withRequiredDraftResultFields(method, result)
+          result: withRequiredResultFields(method, result)
         })
       );
     };
@@ -242,7 +242,7 @@ export async function startAgentsFixture(
         const extensions =
           declared === null ? {} : { [AGENTS_EXTENSION_ID]: declared };
         send({
-          supportedVersions: [DRAFT_PROTOCOL_VERSION],
+          supportedVersions: [LATEST_SPEC_VERSION],
           capabilities: { tools: {}, extensions },
           serverInfo: { name: 'agents-negative', version: '1.0.0' }
         });
