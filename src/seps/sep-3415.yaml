@@ -992,43 +992,43 @@ requirements:
   # === Client obligations (src/scenarios/client/events/, #540) ===
   - check: sep-3415-client-no-events-without-extension
     text: 'All `events/*` requests are client-initiated. A client MUST NOT send them to a server that has not advertised the extension'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#capability-negotiation
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#capability-negotiation
   - check: sep-3415-client-listen-opt-in
     text: 'Like the core `list_changed` notifications, it is delivered only on a `subscriptions/listen` stream, and only when the client opted in.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#dynamic-event-types
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#dynamic-event-types
   - check: sep-3415-client-relist-on-list-changed
     text: 'The client SHOULD call `events/list` again to refresh its registry of event types.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#dynamic-event-types
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#dynamic-event-types
   - check: sep-3415-client-poll-drain-on-has-more
     text: 'When it is `true`, the client SHOULD poll again immediately with the updated cursor, ignoring `nextPollMs`, to drain the backlog.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#response-1
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#response-1
   - check: sep-3415-client-poll-respects-next-poll-ms
     text: '`nextPollMs` lets servers control polling frequency dynamically, and clients SHOULD respect it.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#governance
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#governance
   - check: sep-3415-client-poll-floor
     text: 'Clients SHOULD apply a configurable floor (default 1000 ms) so that a misbehaving server cannot induce a tight loop.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#response-1
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#response-1
   - check: sep-3415-client-stream-reconnect-with-cursor
     text: 'A client that has received neither an event nor a heartbeat for more than twice the heartbeat interval SHOULD treat the stream as dead and reconnect with its cursor.'
     url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#lifecycle
   - check: sep-3415-client-refresh-before-expiry
     text: 'Unless it was granted no expiry, the client MUST call `events/subscribe` again with the same subscription key before `refreshBefore` to keep the subscription alive.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#subscribing-eventssubscribe
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#subscribing-eventssubscribe
   - check: sep-3415-client-null-cursor-not-replayed
     text: 'A client that receives `cursor: null` MUST NOT attempt to persist or replay from it. On reconnect or resubscribe it sends `cursor: null` (start from now)'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#cursor-lifecycle
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#cursor-lifecycle
   - check: sep-3415-client-cursor-absent-tolerated
     text: 'An absent `cursor` field MUST be treated identically to an explicit `cursor: null`. A sender MAY omit the field in place of writing `null`, and a receiver MUST NOT fail because it is missing.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#cursor-lifecycle
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#cursor-lifecycle
   - check: sep-3415-client-truncated-persists-fresh-cursor
     text: '`truncated: true` always implies a possible gap. Clients SHOULD treat it as one, for example by fetching authoritative state again with tools if it matters, and SHOULD persist the fresh cursor.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#cursor-lifecycle
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#cursor-lifecycle
   - check: sep-3415-client-mcp-name-set
     text: 'When `events/poll`, `events/stream`, `events/subscribe` or `events/unsubscribe` is sent over the Streamable HTTP transport, the client MUST set the `Mcp-Name` header (defined by [SEP-2243](./2243-http-standardization.md)) to the value of `params.name`, which is the event name.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#streamable-http-routing-headers
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#streamable-http-routing-headers
   - check: sep-3415-client-mcp-name-base64
     text: 'An event name that cannot be safely represented as a plain ASCII header value MUST be carried in the Base64 sentinel format.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#streamable-http-routing-headers
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#streamable-http-routing-headers
 
   # ==========================================================================
   # Excluded rows. Each carries an RFC 2119 keyword in the source but is not a
