@@ -88,6 +88,14 @@ export interface StreamBehaviour {
   correlation?: 'meta' | 'requestId' | 'none';
   /** Heartbeat cadence. 0 sends none. */
   heartbeatMs?: number;
+  /**
+   * `heartbeatMs` granted on every `active`. Defaults to the cadence, which is
+   * the conformant grant; `null` omits the grant; a number grants that value
+   * whatever the cadence.
+   */
+  grantHeartbeatMs?: number | null;
+  /** Grant on the first `active` only, not on a later truncation `active`. */
+  grantFirstActiveOnly?: boolean;
   /** Fields merged into each heartbeat's params. */
   heartbeatParams?: Record<string, unknown>;
   /** Send `: keepalive` SSE comment lines at the heartbeat cadence too. */
@@ -1516,8 +1524,21 @@ function openStream(
     }
     return params;
   };
+  const grant =
+    behaviour.grantHeartbeatMs === undefined
+      ? behaviour.heartbeatMs > 0
+        ? behaviour.heartbeatMs
+        : null
+      : behaviour.grantHeartbeatMs;
+  let activesSent = 0;
   const notify = (method: string, params: Record<string, unknown>) => {
     if (res.writableEnded) return;
+    if (method === 'notifications/events/active') {
+      if (grant !== null && !(behaviour.grantFirstActiveOnly && activesSent)) {
+        params = { heartbeatMs: grant, ...params };
+      }
+      activesSent++;
+    }
     res.write(
       `data: ${JSON.stringify({ jsonrpc: '2.0', method, params: correlate(params) })}\n\n`
     );

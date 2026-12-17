@@ -110,6 +110,7 @@ describe.concurrent('events/stream opening', () => {
       'sep-3415-stream-event-notification',
       'sep-3415-stream-carries-only-event-notifications',
       'sep-3415-stream-heartbeat-required',
+      'sep-3415-stream-heartbeat-granted',
       'sep-3415-stream-heartbeat-carries-cursor',
       'sep-3415-stream-heartbeat-interval',
       'sep-3415-stream-heartbeat-not-sse-comment',
@@ -315,6 +316,48 @@ describe.concurrent('the heartbeat', () => {
     expect(check?.status).toBe('FAILURE');
     expect(check?.details?.untestable).toBe(true);
     expect(check?.errorMessage).toContain('EVENTS_PUSH_WATCH_MS');
+  });
+
+  test('an active without heartbeatMs fails the grant row and nothing else', async () => {
+    const checks = await pushChecks(pushFixture({ grantHeartbeatMs: null }));
+    const check = checks.get('sep-3415-stream-heartbeat-granted');
+    expect(check?.status).toBe('FAILURE');
+    expect(check?.errorMessage).toContain('heartbeatMs');
+    // With no grant the interval row falls back to the 30s default.
+    expect(checks.get('sep-3415-stream-heartbeat-interval')?.status).toBe(
+      'SUCCESS'
+    );
+  });
+
+  test('silence past a short grant fails without waiting 30s', async () => {
+    const checks = await pushChecks(
+      pushFixture({ heartbeatMs: 0, grantHeartbeatMs: 200 })
+    );
+    const check = checks.get('sep-3415-stream-heartbeat-required');
+    expect(check?.status).toBe('FAILURE');
+    expect(check?.details?.untestable).toBeUndefined();
+    expect(check?.errorMessage).toContain('granted `heartbeatMs` of 200');
+  });
+
+  test('a truncation active without the grant fails the grant row', async () => {
+    const checks = await pushChecks(
+      pushFixture({ grantFirstActiveOnly: true, gapAfterMs: 300 })
+    );
+    const check = checks.get('sep-3415-stream-heartbeat-granted');
+    expect(check?.status).toBe('FAILURE');
+    expect(check?.errorMessage).toContain('1 of 2');
+  });
+
+  test('a grant the server does not keep warns the interval row', async () => {
+    const checks = await pushChecks(
+      pushFixture({ grantHeartbeatMs: 50, heartbeatMs: 600 })
+    );
+    expect(checks.get('sep-3415-stream-heartbeat-granted')?.status).toBe(
+      'SUCCESS'
+    );
+    const check = checks.get('sep-3415-stream-heartbeat-interval');
+    expect(check?.status).toBe('WARNING');
+    expect(check?.errorMessage).toContain('granted `heartbeatMs` of 50');
   });
 
   test('an SSE comment keepalive beside a data heartbeat warns', async () => {
@@ -589,7 +632,7 @@ describe('the heartbeat MUST, on a window that outlasts the cadence', () => {
     const check = checks.get('sep-3415-stream-heartbeat-required');
     expect(check?.status).toBe('FAILURE');
     expect(check?.details?.untestable).toBeUndefined();
-    expect(check?.errorMessage).toContain('outlasts the 30s cadence');
+    expect(check?.errorMessage).toContain('outlasts the 30s default');
   }, 90_000);
 });
 

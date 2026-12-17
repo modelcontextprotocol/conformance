@@ -734,9 +734,15 @@ requirements:
   - check: sep-3415-stream-heartbeat-carries-cursor
     text: "`cursor` is the position the server has checked up to, so the client's persisted cursor advances even when no events match (see [Cursor Lifecycle](#cursor-lifecycle)). It is `null` for event types that do not support replay."
     url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#lifecycle
+  # Final (3730a6f0) made the interval a client suggestion and a server grant.
+  # The harness suggests 1000ms and grades the silence against the grant; with
+  # no grant, the 30s recommended default stands in.
+  - check: sep-3415-stream-heartbeat-granted
+    text: 'The server grants one in `heartbeatMs` on every `notifications/events/active`, and the grant is authoritative.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#lifecycle
   - check: sep-3415-stream-heartbeat-interval
-    text: 'The server SHOULD send a heartbeat at least every 30 seconds.'
-    url: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b08e4f9dd684f39d846d94089487fbeb28e666f5/seps/0000-events-extension.md#lifecycle
+    text: 'The server sends a heartbeat whenever `heartbeatMs` passes without any other message on the stream.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#lifecycle
   - check: sep-3415-stream-heartbeat-not-sse-comment
     text: 'On Streamable HTTP the heartbeat is an SSE `data:` frame. The SSE comment form (`: keepalive`) is not used, because it cannot carry cursor state.'
     url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#lifecycle
@@ -1068,6 +1074,9 @@ requirements:
     excluded: a SHOULD about how much content a payload carries, which only the event's own semantics can judge; sep-3415-delivery-body-size grades the observable half (was sep-3415-payload-minimality, moved to excluded in panyam/mcpkit#1535)
 
   # --- Pure MAY / OPTIONAL (handoff disposition: no row) ---
+  - text: 'The server honors the suggestion within its own bounds, such as its CPU budget for idle streams or the idle timeout of its load balancer, and otherwise clamps it.'
+    url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#lifecycle
+    excluded: the bounds are the server's own and never on the wire, so any positive grant is consistent with honoring or clamping; sep-3415-stream-heartbeat-granted grades that a grant is sent
   - text: 'A server MAY return `cursor: null` in any delivery (a poll result, a push `notifications/events/event` or `notifications/events/active`, a webhook payload) when the event type does not support replay.'
     url: https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx#cursor-lifecycle
     excluded: pure MAY; kept as context for sep-3415-cursor-consistency, which carries the testable half
