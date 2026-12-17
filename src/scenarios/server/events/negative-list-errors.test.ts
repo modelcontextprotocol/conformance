@@ -80,3 +80,16 @@ describe.concurrent('a declared server whose events/list fails', () => {
     }
   }
 });
+
+test('an undeclared server answering events/list with an error is not told it serves events', async () => {
+  const checks = await checksFor(new EventsDiscoveryScenario(), {
+    listError: { code: -32020, message: 'HeaderMismatch' }
+  });
+  const byId = new Map(checks.map((c) => [c.id, c]));
+  const cap = byId.get('sep-3415-capability-events-object');
+  expect(cap?.status).toBe('SKIPPED');
+  expect(cap?.errorMessage).toContain('rather than a catalog');
+  expect(byId.get('sep-3415-fallback-method-not-found')?.status).toBe(
+    'FAILURE'
+  );
+});
