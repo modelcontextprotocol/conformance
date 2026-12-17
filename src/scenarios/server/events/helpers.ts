@@ -265,6 +265,21 @@ export const EVENTS_CONTROL_QUOTA = 'events_conformance_quota';
 export const EVENTS_CONTROL_WEBHOOK_GAP = 'events_conformance_webhook_gap';
 
 /**
+ * Optional test-only control for the normal webhook retry scheduler.
+ * Configure one callback before subscribing: { op: 'configure', url,
+ * maxAttempts, maxElapsedMs, retryGapMs }, returning 'ok'. The count includes
+ * the initial attempt, and elapsed time starts at that attempt. These are
+ * accelerated fixture limits, not normative production settings.
+ *
+ * The fixture must not suspend delivery or substitute a different scheduler.
+ * { op: 'status', url, webhookId } returns JSON text: { state: 'pending' }
+ * or { state: 'exhausted', reason: 'attempts' | 'elapsed', attempts: number }.
+ * Report exhaustion only after the delivery has actually been abandoned.
+ * { op: 'clear', url } clears the URL-scoped override and diagnostic state.
+ */
+export const EVENTS_CONTROL_WEBHOOK_RETRY = 'events_conformance_webhook_retry';
+
+/**
  * End one webhook subscription, `{ id }`, sending it `{type:"terminated"}`.
  * Per subscription so the scenario ends only its own, where terminating an
  * event type would end it for every scenario after.

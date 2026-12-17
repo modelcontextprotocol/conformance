@@ -51,6 +51,7 @@ export type PathBehaviour =
   | { kind: 'gone' }
   | { kind: 'too-large' }
   | { kind: 'fail-then-accept'; failures: number; status: number }
+  | { kind: 'always-fail'; status: number }
   | { kind: 'wrong-challenge' };
 
 /**
@@ -179,6 +180,9 @@ export async function startReceiver(host = '127.0.0.1'): Promise<Receiver> {
           return;
         case 'wrong-challenge':
           respond(200, JSON.stringify({ challenge: WRONG_CHALLENGE_ECHO }));
+          return;
+        case 'always-fail':
+          respond(behaviour.status);
           return;
         case 'fail-then-accept': {
           const seen = failureCounts.get(path) ?? 0;

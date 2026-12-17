@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'vitest';
 import { testContext } from '../../../connection/testing';
-import { DRAFT_PROTOCOL_VERSION } from '../../../types';
+// The events extension is defined against the 2026-07-28 stateless wire.
+const STATELESS = '2026-07-28' as const;
 import { takeWireViolations } from '../../../validation/wire-schema';
 import { EventsDiscoveryScenario } from './discovery';
 import { EventsPollScenario } from './poll';
@@ -39,9 +40,7 @@ type Scenario = EventsDiscoveryScenario | EventsPollScenario;
 async function checksFor(scenario: Scenario, opts: EventsFixtureOptions) {
   const fixture = await startEventsFixture(opts);
   try {
-    const checks = await scenario.run(
-      testContext(fixture.url, DRAFT_PROTOCOL_VERSION)
-    );
+    const checks = await scenario.run(testContext(fixture.url, STATELESS));
     // Drained so an intentionally malformed response does not trip the global
     // vitest hook; these tests assert on the check, not the wire validator.
     takeWireViolations();

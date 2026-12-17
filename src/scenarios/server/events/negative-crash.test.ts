@@ -1,6 +1,7 @@
 import { describe, test, expect, vi, afterEach } from 'vitest';
 import { testContext } from '../../../connection/testing';
-import { DRAFT_PROTOCOL_VERSION } from '../../../types';
+// The events extension is defined against the 2026-07-28 stateless wire.
+const STATELESS = '2026-07-28' as const;
 import { takeWireViolations } from '../../../validation/wire-schema';
 import { EventsPollScenario, EVENTS_POLL_CHECK_IDS } from './poll';
 import {
@@ -16,7 +17,7 @@ async function pollChecks(opts: EventsFixtureOptions) {
   const fixture = await startEventsFixture(opts);
   try {
     const checks = await new EventsPollScenario().run(
-      testContext(fixture.url, DRAFT_PROTOCOL_VERSION)
+      testContext(fixture.url, STATELESS)
     );
     takeWireViolations();
     return new Map(checks.map((c) => [c.id, c]));
