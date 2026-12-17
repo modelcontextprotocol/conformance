@@ -54,7 +54,12 @@ import {
   unknownEventName,
   guardScenario
 } from './helpers';
-import { MCP_NAME_IDS, mcpNameChecks } from './routing-headers';
+import {
+  MCP_NAME_IDS,
+  MCP_PARAM_IDS,
+  mcpNameChecks,
+  mcpParamChecks
+} from './routing-headers';
 
 const POLL_IDS = [
   'sep-3415-poll-implemented',
@@ -143,6 +148,7 @@ const ALL_IDS = [
   ...CURSOR_IDS,
   ...ERROR_IDS,
   ...MCP_NAME_IDS,
+  ...MCP_PARAM_IDS,
   RESULT_TYPE_ID
 ];
 
@@ -184,6 +190,7 @@ export class EventsPollScenario implements ClientScenario {
 - \`sep-3415-max-age-ms-*\` / \`sep-3415-truncated-*\` — bounding replay and signalling a gap
 - \`sep-3415-mcp-name-missing-rejected\` / \`sep-3415-mcp-name-mismatch-rejected\` — a poll whose \`Mcp-Name\` header is missing or names another event is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
 - \`sep-3415-mcp-method-mismatch-rejected\` — a poll whose \`Mcp-Method\` header names another method is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
+- \`sep-3415-mcp-param-missing-rejected\` / \`sep-3415-mcp-param-mismatch-rejected\` — a poll on a type that annotates an argument with \`x-mcp-header\`, whose \`Mcp-Param-*\` header is missing or disagrees with the body, is rejected with HTTP 400 and \`-32020\`; the matching header is sent too, as a control (2026-07-28 only)
 
 **Discovery is dynamic**: a server that neither declares the capability nor implements \`events/list\` SKIPs everything; no poll-capable event type reports the poll checks as untestable. Checks that need a delivered event (the \`EventOccurrence\` shape) are untestable against a quiet server rather than passing vacuously.`;
 
@@ -318,6 +325,14 @@ export class EventsPollScenario implements ClientScenario {
         {
           method: EVENTS_POLL_METHOD,
           params: { name, arguments: args, cursor: null }
+        }
+      ]))
+    );
+    checks.push(
+      ...(await mcpParamChecks(ctx, descriptors, 'poll', (n, a) => [
+        {
+          method: EVENTS_POLL_METHOD,
+          params: { name: n, arguments: a, cursor: null }
         }
       ]))
     );

@@ -499,7 +499,45 @@ export function firstSupporting(
   descriptors: EventDescriptor[],
   mode: DeliveryMode
 ): EventDescriptor | undefined {
-  return descriptors.find((d) => deliveryModes(d).includes(mode));
+  // A type that annotates an argument with `x-mcp-header` needs an
+  // `Mcp-Param-*` header on every named request, which the scenarios' plain
+  // requests do not send, so it is the target only when nothing else offers
+  // the mode. routing-headers.ts grades it on its own.
+  const offering = descriptors.filter((d) => deliveryModes(d).includes(mode));
+  return (
+    offering.find((d) => Object.keys(headerAnnotations(d)).length === 0) ??
+    offering[0]
+  );
+}
+
+/**
+ * The `x-mcp-header` annotations on a descriptor's `inputSchema` properties,
+ * as `{ property: headerSuffix }`. The header is `Mcp-Param-{headerSuffix}`.
+ */
+export function headerAnnotations(
+  descriptor: EventDescriptor
+): Record<string, string> {
+  const schema = descriptor.inputSchema;
+  if (!isObject(schema) || !isObject(schema.properties)) return {};
+  const out: Record<string, string> = {};
+  for (const [prop, def] of Object.entries(schema.properties)) {
+    const suffix = isObject(def) ? def['x-mcp-header'] : undefined;
+    if (typeof suffix === 'string' && suffix.length > 0) out[prop] = suffix;
+  }
+  return out;
+}
+
+/** The first type offering `mode` that annotates an argument, if any. */
+export function firstAnnotated(
+  descriptors: EventDescriptor[],
+  mode: DeliveryMode
+): EventDescriptor | undefined {
+  return descriptors.find(
+    (d) =>
+      deliveryModes(d).includes(mode) &&
+      descriptorName(d) !== undefined &&
+      Object.keys(headerAnnotations(d)).length > 0
+  );
 }
 
 /** A descriptor's `name` when it is a usable string, else `undefined`. */
@@ -555,7 +593,8 @@ export function minimalArguments(
   return args;
 }
 
-function schemaValue(prop: unknown): unknown {
+/** A value that satisfies a simple property schema, or undefined. */
+export function schemaValue(prop: unknown): unknown {
   if (!isObject(prop)) return undefined;
   if ('default' in prop) return prop.default;
   if ('const' in prop) return prop.const;

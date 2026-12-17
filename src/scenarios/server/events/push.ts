@@ -7,9 +7,12 @@
  *
  * Two things shape what this scenario can grade.
  *
- * The heartbeat is a MUST with a SHOULD of "at least every 30 seconds", so a
- * conformant server may say nothing for 30s. The observation window therefore
- * has to outlast that, which is why the default is 35s and why the scenario
+ * The heartbeat is a MUST, and its interval is negotiated. The harness
+ * suggests `heartbeatMs: 1000` on `events/stream`, and the server grants an
+ * interval on `notifications/events/active`. With a grant, the window is three
+ * grants (at least 5s), the client's dead-stream deadline. A server that
+ * grants nothing may still heartbeat at the 30s default, so then the window
+ * has to outlast 30s, which is why that default is 35s and why the scenario
  * needs `--timeout 60000` rather than the runner's 30s default. A shorter
  * window would report a compliant slow-heartbeat server as broken, which is
  * worse than taking the time.
@@ -72,15 +75,33 @@ import {
   minimalArguments,
   guardScenario
 } from './helpers';
-import { MCP_NAME_IDS, mcpNameChecks } from './routing-headers';
+import {
+  MCP_NAME_IDS,
+  MCP_PARAM_IDS,
+  mcpNameChecks,
+  mcpParamChecks
+} from './routing-headers';
 import {
   openEventStream,
   type StreamNotification,
   type StreamSession
 } from './stream';
 
-/** How long to watch an idle stream. Must outlast the document's 30s SHOULD. */
+/**
+ * How long to watch an idle stream when the server grants no heartbeat
+ * interval. Must outlast the 30s the document recommends as a default.
+ */
 const WATCH_MS = Number(process.env.EVENTS_PUSH_WATCH_MS ?? 35000);
+
+/**
+ * The `heartbeatMs` the harness suggests on `events/stream`. Short, so a server
+ * that honors it gets its heartbeat rows graded in seconds; a server may clamp
+ * it to its own bounds, and the grant is what the rows grade against.
+ */
+const SUGGESTED_HEARTBEAT_MS = 1000;
+
+/** With a grant, watch three grants (the client's dead-stream deadline). */
+const GRANTED_WATCH_FLOOR_MS = 5000;
 
 /** How long to wait for the subscription confirmation before grading it. */
 const ACTIVE_MS = 3000;
@@ -89,8 +110,17 @@ const ACTIVE_MS = 3000;
 // fanout is asynchronous.
 const TERMINATE_MS = 5000;
 
-/** Slack on the 30s heartbeat SHOULD, for scheduling and network jitter. */
+/** Slack on the 30s default, for scheduling and network jitter. */
 const HEARTBEAT_TOLERANCE_MS = 2000;
+
+/** Slack on a granted interval: half the grant, and at least 250ms. */
+const grantTolerance = (grantMs: number) => Math.max(grantMs / 2, 250);
+
+/** A positive integer `heartbeatMs`, or undefined. */
+const grantOf = (params: Record<string, unknown> | undefined) => {
+  const v = params?.heartbeatMs;
+  return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : undefined;
+};
 
 const STREAM_IDS = [
   'sep-3415-stream-implemented',
@@ -103,6 +133,7 @@ const STREAM_IDS = [
   'sep-3415-stream-terminated-ends-subscription',
   'sep-3415-stream-gap-resends-active',
   'sep-3415-stream-heartbeat-required',
+  'sep-3415-stream-heartbeat-granted',
   'sep-3415-stream-heartbeat-carries-cursor',
   'sep-3415-stream-heartbeat-interval',
   'sep-3415-stream-heartbeat-not-sse-comment',
@@ -208,9 +239,13 @@ function untestableAll(
 }
 
 function skipAll(reason: string): ConformanceCheck[] {
-  return [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS, NO_REPLAY_ID].map(
-    (id) => eventsCheck(id, id, 'SKIPPED', { errorMessage: reason })
-  );
+  return [
+    ...STREAM_IDS,
+    ...ERROR_IDS,
+    ...MCP_NAME_IDS,
+    ...MCP_PARAM_IDS,
+    NO_REPLAY_ID
+  ].map((id) => eventsCheck(id, id, 'SKIPPED', { errorMessage: reason }));
 }
 
 export class EventsPushScenario implements ClientScenario {
@@ -225,13 +260,14 @@ export class EventsPushScenario implements ClientScenario {
 - \`sep-3415-stream-implemented\` / \`sep-3415-stream-error-before-open\` — a valid subscription opens a stream; an invalid one answers a JSON-RPC error and opens nothing
 - \`sep-3415-stream-active-confirmation\` / \`sep-3415-stream-subscription-id-meta\` — the \`notifications/events/active\` confirmation, and the parent request id echoed on every notification
 - \`sep-3415-stream-event-notification\` / \`sep-3415-stream-carries-only-event-notifications\` — events arrive as \`notifications/events/event\`, and nothing else rides the stream
-- \`sep-3415-stream-heartbeat-*\` — the keepalive is required, carries a cursor, arrives at least every 30s, and is a \`data:\` frame rather than an SSE comment
+- \`sep-3415-stream-heartbeat-*\` — the keepalive is required, its interval is granted on every \`active\`, it carries a cursor, it arrives whenever the granted interval passes in silence, and it is a \`data:\` frame rather than an SSE comment
 - \`sep-3415-stream-exempt-from-concurrency-cap\` — concurrent streams stay open together
 - \`sep-3415-stream-cancel-stops-delivery\` / \`sep-3415-stream-final-result-*\` — cancellation and the empty final result
 - \`sep-3415-mcp-name-missing-rejected\` / \`sep-3415-mcp-name-mismatch-rejected\` — an \`events/stream\` whose \`Mcp-Name\` header is missing or names another event is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
 - \`sep-3415-mcp-method-mismatch-rejected\` — an \`events/stream\` whose \`Mcp-Method\` header names another method is rejected with HTTP 400 and \`-32020\` (2026-07-28 only)
+- \`sep-3415-mcp-param-missing-rejected\` / \`sep-3415-mcp-param-mismatch-rejected\` — an \`events/stream\` on a type that annotates an argument with \`x-mcp-header\`, whose \`Mcp-Param-*\` header is missing or disagrees with the body, is rejected with HTTP 400 and \`-32020\`; the matching header is sent too, as a control (2026-07-28 only)
 
-**This scenario needs \`--timeout 60000\`.** It watches an idle stream for ${WATCH_MS / 1000}s, because a server may heartbeat as slowly as every 30s and still be conformant. Override the window with \`EVENTS_PUSH_WATCH_MS\`.
+**This scenario needs \`--timeout 60000\`** against a server that grants no \`heartbeatMs\`. It then watches an idle stream for ${WATCH_MS / 1000}s, because such a server may heartbeat at the 30s default and still be conformant. With a grant it watches three grants, at least 5s. Override the no-grant window with \`EVENTS_PUSH_WATCH_MS\`.
 
 **Untestable rather than green**: an upstream failure, a retention gap, a termination and a server-initiated close cannot be provoked from the client side, so those rows name the missing prerequisite instead of passing against a server that simply never did it.`;
 
@@ -241,6 +277,7 @@ export class EventsPushScenario implements ClientScenario {
         ...STREAM_IDS,
         ...ERROR_IDS,
         ...MCP_NAME_IDS,
+        ...MCP_PARAM_IDS,
         NO_REPLAY_ID,
         ...CATALOG_IDS
       ],
@@ -296,7 +333,7 @@ export class EventsPushScenario implements ClientScenario {
           );
         }
         return untestableAll(
-          [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS],
+          [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS, ...MCP_PARAM_IDS],
           `\`events/list\` failed (${listed.error.code} ${listed.error.message}), so no push-capable event type could be discovered. See the events-discovery scenario.`
         );
       }
@@ -309,7 +346,7 @@ export class EventsPushScenario implements ClientScenario {
         return dedupe([
           await this.unsupportedModeCheck(ctx, listed.descriptors),
           ...untestableAll(
-            [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS],
+            [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS, ...MCP_PARAM_IDS],
             listed.descriptors.length === 0
               ? '`events/list` returned an empty catalog, so no push-capable event type could be exercised.'
               : 'No event type advertises `push` delivery, so `events/stream` could not be exercised. Push is optional per event type.'
@@ -331,7 +368,7 @@ export class EventsPushScenario implements ClientScenario {
       const args = minimalArguments(target);
       if (args === undefined) {
         return untestableAll(
-          [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS],
+          [...STREAM_IDS, ...ERROR_IDS, ...MCP_NAME_IDS, ...MCP_PARAM_IDS],
           `Event type \`${name}\` declares required \`inputSchema\` properties the harness cannot satisfy from the schema, so no stream could be opened.`
         );
       }
@@ -355,6 +392,14 @@ export class EventsPushScenario implements ClientScenario {
           }
         ]))
       );
+      checks.push(
+        ...(await mcpParamChecks(ctx, listed.descriptors, 'push', (n, a) => [
+          {
+            method: EVENTS_STREAM_METHOD,
+            params: { name: n, arguments: a, cursor: null }
+          }
+        ]))
+      );
       return checks;
     } finally {
       await conn.close();
@@ -373,7 +418,12 @@ export class EventsPushScenario implements ClientScenario {
     const session = await openEventStream(
       ctx.serverUrl,
       ctx.specVersion,
-      { name, arguments: args, cursor: null },
+      {
+        name,
+        arguments: args,
+        cursor: null,
+        heartbeatMs: SUGGESTED_HEARTBEAT_MS
+      },
       { openTimeoutMs: ACTIVE_MS }
     );
 
@@ -458,11 +508,17 @@ export class EventsPushScenario implements ClientScenario {
 
       // --- Watch the stream ------------------------------------------------
       // One window serves every timing row: heartbeats, delivered events, and
-      // whatever else the server chooses to put on the stream.
-      await session.settle(WATCH_MS);
+      // whatever else the server chooses to put on the stream. A granted
+      // interval bounds it at three grants, the client's dead-stream deadline;
+      // with no grant it falls back to outlasting the 30s default.
+      const grant = grantOf(active?.params);
+      const watchMs = grant
+        ? Math.min(WATCH_MS, Math.max(3 * grant, GRANTED_WATCH_FLOOR_MS))
+        : WATCH_MS;
+      await session.settle(watchMs);
 
       checks.push(...this.notificationChecks(session, name, controls));
-      checks.push(...this.heartbeatChecks(session));
+      checks.push(...this.heartbeatChecks(session, active, watchMs));
 
       // --- Cancellation ------------------------------------------------------
       const beforeCancel = session.notifications.length;
@@ -846,24 +902,29 @@ export class EventsPushScenario implements ClientScenario {
     return out;
   }
 
-  /** The four heartbeat rows, all graded off the same watch window. */
-  private heartbeatChecks(session: StreamSession): ConformanceCheck[] {
+  /** The heartbeat rows, all graded off the same watch window. */
+  private heartbeatChecks(
+    session: StreamSession,
+    active: StreamNotification | undefined,
+    watchMs: number
+  ): ConformanceCheck[] {
     const out: ConformanceCheck[] = [];
     const beats = session.notifications.filter(
       (n) => n.method === EVENTS_HEARTBEAT_NOTIFICATION
     );
+    const grant = grantOf(active?.params);
 
-    // A window shorter than the 30s cadence the document allows cannot tell a
+    // A window shorter than the cadence the server may use cannot tell a
     // silent server from a slow one, so it reports the missing prerequisite
     // rather than failing a server that may be conformant.
-    const windowCoversCadence = WATCH_MS > 30000;
+    const windowCoversCadence = grant ? watchMs > grant : watchMs > 30000;
     out.push(
       beats.length > 0
         ? eventsCheck(
             'sep-3415-stream-heartbeat-required',
             'The server MUST send periodic keepalive messages on the push stream so the client can distinguish "nothing to send" from "connection is dead."',
             'SUCCESS',
-            { details: { beats: beats.length, windowMs: WATCH_MS } }
+            { details: { beats: beats.length, windowMs: watchMs } }
           )
         : windowCoversCadence
           ? eventsCheck(
@@ -871,9 +932,12 @@ export class EventsPushScenario implements ClientScenario {
               'The server MUST send periodic keepalive messages on the push stream so the client can distinguish "nothing to send" from "connection is dead."',
               'FAILURE',
               {
-                errorMessage: `No \`${EVENTS_HEARTBEAT_NOTIFICATION}\` arrived in ${WATCH_MS}ms, which outlasts the 30s cadence the document asks for.`,
+                errorMessage: grant
+                  ? `No \`${EVENTS_HEARTBEAT_NOTIFICATION}\` arrived in ${watchMs}ms, against a granted \`heartbeatMs\` of ${grant}.`
+                  : `No \`${EVENTS_HEARTBEAT_NOTIFICATION}\` arrived in ${watchMs}ms, which outlasts the 30s default the document recommends.`,
                 details: {
-                  windowMs: WATCH_MS,
+                  windowMs: watchMs,
+                  grantMs: grant,
                   sawSseComments: session.sseComments.length
                 }
               }
@@ -882,8 +946,48 @@ export class EventsPushScenario implements ClientScenario {
               'sep-3415-stream-heartbeat-required',
               'sep-3415-stream-heartbeat-required',
               'The server MUST send periodic keepalive messages on the push stream.',
-              `No heartbeat arrived, but the watch window was ${WATCH_MS}ms and the document allows a 30s cadence, so a conformant server could look identical. Re-run with EVENTS_PUSH_WATCH_MS above 30000.`,
+              `No heartbeat arrived, but the server granted no \`heartbeatMs\`, the watch window was ${watchMs}ms, and the document recommends a 30s default, so a conformant server could look identical. Re-run with EVENTS_PUSH_WATCH_MS above 30000.`,
               [EVENTS_SPEC_REF]
+            )
+    );
+
+    // Every `active` carries the grant: the confirmation, and a fresh one
+    // after truncation.
+    const actives = session.notifications.filter(
+      (n) => n.method === EVENTS_ACTIVE_NOTIFICATION
+    );
+    const grantDescription =
+      'The server grants one in `heartbeatMs` on every `notifications/events/active`, and the grant is authoritative.';
+    const ungranted = actives.filter((n) => grantOf(n.params) === undefined);
+    out.push(
+      actives.length === 0
+        ? untestableCheck(
+            'sep-3415-stream-heartbeat-granted',
+            'sep-3415-stream-heartbeat-granted',
+            grantDescription,
+            `No \`${EVENTS_ACTIVE_NOTIFICATION}\` arrived, so no grant could be read.`,
+            [EVENTS_SPEC_REF]
+          )
+        : ungranted.length === 0
+          ? eventsCheck(
+              'sep-3415-stream-heartbeat-granted',
+              grantDescription,
+              'SUCCESS',
+              {
+                details: {
+                  suggestedMs: SUGGESTED_HEARTBEAT_MS,
+                  grantsMs: actives.map((n) => n.params.heartbeatMs)
+                }
+              }
+            )
+          : eventsCheck(
+              'sep-3415-stream-heartbeat-granted',
+              grantDescription,
+              'FAILURE',
+              {
+                errorMessage: `${ungranted.length} of ${actives.length} \`${EVENTS_ACTIVE_NOTIFICATION}\` frame(s) carried no positive integer \`heartbeatMs\` (first: ${describeValue(ungranted[0]?.params.heartbeatMs)}), after the harness suggested ${SUGGESTED_HEARTBEAT_MS}.`,
+                details: { frames: ungranted.map((n) => n.params) }
+              }
             )
     );
 
@@ -894,7 +998,7 @@ export class EventsPushScenario implements ClientScenario {
             'sep-3415-stream-heartbeat-carries-cursor',
             'sep-3415-stream-heartbeat-interval'
           ],
-          `No heartbeat arrived in ${WATCH_MS}ms, so its contents and cadence could not be observed.`
+          `No heartbeat arrived in ${watchMs}ms, so its contents and cadence could not be observed.`
         )
       );
     } else {
@@ -917,30 +1021,48 @@ export class EventsPushScenario implements ClientScenario {
             )
       );
 
-      // The gap the client would see: stream open to first beat, then between
-      // beats. A single beat still bounds the wait the client endured.
-      const marks = [0, ...beats.map((b) => b.atMs)];
+      // The silence a client would see: from the confirmation to the first
+      // message, then between messages. Any message resets the clock, events
+      // included, so the server only owes a heartbeat after a quiet grant.
+      const from = active?.atMs ?? 0;
+      const marks = [
+        from,
+        ...session.notifications.filter((n) => n.atMs > from).map((n) => n.atMs)
+      ];
       const gaps = marks.slice(1).map((m, i) => m - marks[i]);
       const worst = Math.max(...gaps);
-      // A server that times its heartbeat at exactly 30s lands a few ms over
-      // once scheduling and the network have had their say, and reporting that
-      // as a missed SHOULD is the harness being pedantic rather than the server
-      // being late. kitchen-sink measured 30005ms.
+      const intervalDescription =
+        'The server sends a heartbeat whenever `heartbeatMs` passes without any other message on the stream.';
+      // Without a grant there is no interval to hold the server to, so the
+      // 30s default stands in. A server timing its heartbeat at exactly 30s
+      // lands a few ms over once scheduling and the network have had their
+      // say; kitchen-sink measured 30005ms.
+      const limit = grant
+        ? grant + grantTolerance(grant)
+        : 30000 + HEARTBEAT_TOLERANCE_MS;
       out.push(
-        worst <= 30000 + HEARTBEAT_TOLERANCE_MS
+        worst <= limit
           ? eventsCheck(
               'sep-3415-stream-heartbeat-interval',
-              'The server SHOULD send a heartbeat at least every 30 seconds.',
+              intervalDescription,
               'SUCCESS',
-              { details: { worstGapMs: worst, beats: beats.length } }
+              {
+                details: {
+                  worstSilenceMs: worst,
+                  grantMs: grant,
+                  beats: beats.length
+                }
+              }
             )
           : eventsCheck(
               'sep-3415-stream-heartbeat-interval',
-              'The server SHOULD send a heartbeat at least every 30 seconds.',
+              intervalDescription,
               'WARNING',
               {
-                errorMessage: `Longest silence was ${worst}ms, over the 30s the document asks for (with ${HEARTBEAT_TOLERANCE_MS}ms of tolerance).`,
-                details: { gapsMs: gaps }
+                errorMessage: grant
+                  ? `Longest silence was ${worst}ms, over the granted \`heartbeatMs\` of ${grant} (with ${grantTolerance(grant)}ms of tolerance).`
+                  : `Longest silence was ${worst}ms. The server granted no \`heartbeatMs\`, and that is over the 30s default the document recommends (with ${HEARTBEAT_TOLERANCE_MS}ms of tolerance).`,
+                details: { silencesMs: gaps, grantMs: grant }
               }
             )
       );
