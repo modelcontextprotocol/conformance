@@ -13,6 +13,10 @@ import {
 import { InitializeScenario } from './client/initialize';
 import { SkillsNoPrefetchScenario } from './client/skills/no-prefetch';
 import { SkillsVerificationScenario } from './client/skills/verification';
+import {
+  GroupsClientCycleScenario,
+  GroupsClientUnadvertisedScenario
+} from './client/groups/groups';
 import { ToolsCallScenario } from './client/tools_call';
 import { ElicitationClientDefaultsScenario } from './client/elicitation-defaults';
 import { SSERetryScenario } from './client/sse-retry';
@@ -64,6 +68,7 @@ import {
 import { SkillsDirectoryReadScenario } from './server/skills/directory';
 import { SkillsEnumerationScenario } from './server/skills/enumeration';
 import { SkillsManifestScenario } from './server/skills/manifest';
+import { GroupsScenario } from './server/groups/groups';
 
 import {
   PromptsListScenario,
@@ -166,7 +171,11 @@ const pendingClientScenariosList: ClientScenario[] = [
   // `npm start -- server --scenario sep-2640-skills-* --url <fixture>`.
   new SkillsDirectoryReadScenario(),
   new SkillsEnumerationScenario(),
-  new SkillsManifestScenario()
+  new SkillsManifestScenario(),
+
+  // Groups extension (progressive disclosure, WG draft). Pending for the same
+  // reason as skills: the everything-server does not implement it.
+  new GroupsScenario()
 ];
 
 // All client scenarios
@@ -223,6 +232,10 @@ const allClientScenariosList: ClientScenario[] = [
   new SkillsDirectoryReadScenario(),
   new SkillsEnumerationScenario(),
   new SkillsManifestScenario(),
+
+  // Groups extension (progressive disclosure, WG draft). Fixture-dependent;
+  // SKIPs cleanly when the extension is not declared.
+  new GroupsScenario(),
 
   // Prompts scenarios
   new PromptsListScenario(),
@@ -348,7 +361,12 @@ const scenariosList: Scenario[] = [
   new SkillsNoPrefetchScenario(),
   new SkillsVerificationScenario('digest'),
   new SkillsVerificationScenario('size'),
-  new SkillsVerificationScenario('frontmatter')
+  new SkillsVerificationScenario('frontmatter'),
+
+  // Groups extension, client side (WG draft). The harness is the server and
+  // grades which groups/* requests the client sends.
+  new GroupsClientUnadvertisedScenario(),
+  new GroupsClientCycleScenario()
 ];
 
 // Core scenarios (tier 1 requirements)
