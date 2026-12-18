@@ -19,7 +19,7 @@
 
 import http from 'http';
 import { ConformanceCheck } from '../../../types.js';
-import { withRequiredDraftResultFields } from '../../../mock-server/index.js';
+import { withRequiredResultFields } from '../../../mock-server/index.js';
 import { BaseHttpScenario } from '../http-base.js';
 import { initializeResult } from '../skills/mock-results.js';
 import {
@@ -131,7 +131,7 @@ export class GroupsClientUnadvertisedScenario extends GroupsClientScenario {
       this.sendJson(res, {
         jsonrpc: '2.0',
         id: request.id,
-        result: withRequiredDraftResultFields('tools/list', {
+        result: withRequiredResultFields('tools/list', {
           tools: [tool('search'), tool('fetch')]
         })
       });
@@ -211,7 +211,7 @@ export class GroupsClientCycleScenario extends GroupsClientScenario {
         this.sendJson(res, {
           jsonrpc: '2.0',
           id: request.id,
-          result: withRequiredDraftResultFields(GROUPS_LIST_METHOD, {
+          result: withRequiredResultFields(GROUPS_LIST_METHOD, {
             groups: TOP_LEVEL.map(group)
           })
         });
@@ -245,7 +245,7 @@ export class GroupsClientCycleScenario extends GroupsClientScenario {
         this.sendJson(res, {
           jsonrpc: '2.0',
           id: request.id,
-          result: withRequiredDraftResultFields(GROUPS_GET_METHOD, {
+          result: withRequiredResultFields(GROUPS_GET_METHOD, {
             tools: node.tools.map(tool),
             groups: node.groups.map(group)
           })
@@ -257,7 +257,7 @@ export class GroupsClientCycleScenario extends GroupsClientScenario {
         this.sendJson(res, {
           jsonrpc: '2.0',
           id: request.id,
-          result: withRequiredDraftResultFields('tools/list', { tools: [] })
+          result: withRequiredResultFields('tools/list', { tools: [] })
         });
         return;
 

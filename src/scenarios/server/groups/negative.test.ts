@@ -2,11 +2,12 @@ import { describe, test, expect } from 'vitest';
 import { createServer, type IncomingMessage, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import { testContext } from '../../../connection/testing';
-import { DRAFT_PROTOCOL_VERSION } from '../../../types';
-import { withRequiredDraftResultFields } from '../../../mock-server';
+import { withRequiredResultFields } from '../../../mock-server';
 import { takeWireViolations } from '../../../validation/wire-schema';
 import { GroupsScenario } from './groups';
 import { GROUPS_EXTENSION_ID } from './helpers';
+
+const STATELESS = '2026-07-28' as const;
 
 /**
  * Positive and negative controls for the groups scenario. The fixture is a
@@ -114,7 +115,7 @@ function startServer(f: Fixture): Promise<{ url: string; server: Server }> {
         JSON.stringify({
           jsonrpc: '2.0',
           id,
-          result: withRequiredDraftResultFields(method, result)
+          result: withRequiredResultFields(method, result)
         })
       );
     };
@@ -126,7 +127,7 @@ function startServer(f: Fixture): Promise<{ url: string; server: Server }> {
     switch (method) {
       case 'server/discover':
         send({
-          supportedVersions: [DRAFT_PROTOCOL_VERSION],
+          supportedVersions: [STATELESS],
           capabilities: {
             tools: {},
             extensions: f.declare ? { [GROUPS_EXTENSION_ID]: {} } : {}
@@ -173,9 +174,7 @@ function startServer(f: Fixture): Promise<{ url: string; server: Server }> {
 async function checksFor(f: Fixture) {
   const { url, server } = await startServer(f);
   try {
-    const checks = await new GroupsScenario().run(
-      testContext(url, DRAFT_PROTOCOL_VERSION)
-    );
+    const checks = await new GroupsScenario().run(testContext(url, STATELESS));
     // Malformed fixtures may break the base schema too; the assertions below
     // are about the scenario's own checks.
     takeWireViolations();
