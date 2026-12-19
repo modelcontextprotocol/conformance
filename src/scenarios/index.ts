@@ -64,6 +64,7 @@ import {
 import { SkillsDirectoryReadScenario } from './server/skills/directory';
 import { SkillsEnumerationScenario } from './server/skills/enumeration';
 import { SkillsManifestScenario } from './server/skills/manifest';
+import { CallStatementsScenario } from './server/call-statements/call-statements';
 
 import {
   PromptsListScenario,
@@ -166,7 +167,13 @@ const pendingClientScenariosList: ClientScenario[] = [
   // `npm start -- server --scenario sep-2640-skills-* --url <fixture>`.
   new SkillsDirectoryReadScenario(),
   new SkillsEnumerationScenario(),
-  new SkillsManifestScenario()
+  new SkillsManifestScenario(),
+
+  // Call statements extension (agents-ig#31; 9997 is a placeholder number).
+  // Pending because the everything-server does not implement
+  // io.modelcontextprotocol/call-statements; targeted runs point at a fixture
+  // via `npm start -- server --scenario sep-9997-call-statements --url <fixture>`.
+  new CallStatementsScenario()
 ];
 
 // All client scenarios
@@ -223,6 +230,10 @@ const allClientScenariosList: ClientScenario[] = [
   new SkillsDirectoryReadScenario(),
   new SkillsEnumerationScenario(),
   new SkillsManifestScenario(),
+
+  // Call statements extension (agents-ig#31; 9997 is a placeholder number).
+  // Fixture-dependent; SKIPs cleanly when the extension is not declared.
+  new CallStatementsScenario(),
 
   // Prompts scenarios
   new PromptsListScenario(),
