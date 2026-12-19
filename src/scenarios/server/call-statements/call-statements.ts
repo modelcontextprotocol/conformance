@@ -534,14 +534,9 @@ An undeclared extension SKIPs every row: the extension is optional.`;
         )
       );
 
+      // Graded below, after recovery: a server that returns no statement for
+      // the unknown call must not serve one through recovery later either.
       const unknownCall = calls.find((c) => c.expect === 'none')!;
-      checks.push(
-        check(
-          IDS.honestUnknown,
-          !unknownCall.statement,
-          'a statement was returned for a call whose outcome the server could not tell'
-        )
-      );
 
       const p = (
         fn: (c: Call, st: Record<string, unknown>) => string | undefined
@@ -752,6 +747,40 @@ An undeclared extension SKIPs every row: the extension is optional.`;
 
       // === Recovery ===
       const first = graded[0];
+      // The unknown call: no statement with the result, and none recovered
+      // afterwards (a recovered statement would manufacture an outcome from
+      // the absence of an error).
+      let recoveredForUnknown: string | undefined;
+      if (template !== undefined && !unknownCall.statement) {
+        const uri = recoveryUri(template, unknownCall.invocation);
+        try {
+          const r = await conn.request<Record<string, unknown>>(
+            'resources/read',
+            { uri }
+          );
+          const contents = Array.isArray(r.contents) ? r.contents : [];
+          const text = isObject(contents[0]) ? contents[0].text : undefined;
+          let body: unknown;
+          try {
+            body = typeof text === 'string' ? JSON.parse(text) : undefined;
+          } catch {
+            body = undefined;
+          }
+          if (isObject(body) && body.call_statement !== undefined)
+            recoveredForUnknown = uri;
+        } catch {
+          // an error is the expected answer: nothing to recover
+        }
+      }
+      checks.push(
+        check(
+          IDS.honestUnknown,
+          !unknownCall.statement && recoveredForUnknown === undefined,
+          unknownCall.statement
+            ? 'a statement was returned for a call whose outcome the server could not tell'
+            : `resources/read ${recoveredForUnknown} served a statement for a call whose outcome the server could not tell`
+        )
+      );
       if (template === undefined) {
         const reason = 'receiptRecovery not advertised (optional).';
         checks.push(skipped(IDS.served, reason));

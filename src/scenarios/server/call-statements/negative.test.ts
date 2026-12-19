@@ -39,6 +39,7 @@ type Fault =
   | 'task-on-direct-call'
   | 'not-executed-after-effects'
   | 'statement-for-unknown'
+  | 'recovers-unknown'
   | 'ignores-wants-receipts'
   | 'enables-unknown-revision'
   | 'lists-recovery'
@@ -159,6 +160,25 @@ function startFixture(fault: Fault): Promise<Fixture> {
     const optedIn =
       typeof invocation === 'string' &&
       (wants || fault === 'ignores-wants-receipts');
+    if (fault === 'recovers-unknown' && optedIn && args.outcome === 'unknown') {
+      // returns nothing with the result, but serves a completed statement
+      // through recovery later
+      const late = signStatement(
+        {
+          id: `server:neg:c-${++counter}`,
+          kind: 'call_statement',
+          invocation,
+          args_digest: argsDigest(rawArgs),
+          observed_by: 'server:neg',
+          disposition: 'completed',
+          effect_count: 1,
+          t: Math.floor(Date.now() / 1000)
+        },
+        privateKey
+      );
+      store.set(invocation as string, late);
+      return result;
+    }
     if (!optedIn || disposition === undefined) return result;
 
     const body: Record<string, unknown> = {
@@ -372,6 +392,7 @@ describe('sep-9997-call-statements negative controls', () => {
       'sep-9997-honest-unknown-no-statement',
       'FAILURE'
     ],
+    ['recovers-unknown', 'sep-9997-honest-unknown-no-statement', 'FAILURE'],
     [
       'ignores-wants-receipts',
       'sep-9997-no-statement-without-wants-receipts',

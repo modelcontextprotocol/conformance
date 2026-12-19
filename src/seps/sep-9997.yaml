@@ -88,6 +88,8 @@ requirements:
   - check: sep-9997-honest-not-executed
     text: 'A server MUST NOT sign `not_executed` for a call that executed any effect.'
     url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+  # Graded on the result and on recovery: no statement is returned with the
+  # result, and resources/read at the recovery URI serves none afterwards.
   - check: sep-9997-honest-unknown-no-statement
     text: 'When it cannot tell whether an effect happened (for example after a crash in a downstream system), it MUST NOT return a statement for that call'
     url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
