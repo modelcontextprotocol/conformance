@@ -1,4 +1,6 @@
-import { describe, test, expect, afterEach } from 'vitest';
+import http from 'http';
+import https from 'https';
+import { describe, test, expect, afterEach, vi } from 'vitest';
 import { testContext } from '../../connection/testing';
 import {
   HttpHeaderValidationScenario,
@@ -15,6 +17,7 @@ import type { ConformanceCheck } from '../../types';
 
 const realFetch = global.fetch;
 afterEach(() => {
+  vi.restoreAllMocks();
   global.fetch = realFetch;
 });
 
@@ -54,7 +57,6 @@ async function startBareServer(
     headers: Record<string, string | string[] | undefined>
   ) => { status: number; body: object }
 ): Promise<{ url: string; close: () => Promise<void> }> {
-  const http = await import('http');
   const server = http.createServer((req, res) => {
     let raw = '';
     req.setEncoding('utf8');
@@ -83,6 +85,28 @@ async function startBareServer(
       })
   };
 }
+
+test('sends raw header checks to the full HTTPS endpoint', async () => {
+  mockFetchTarget((body) => ({
+    body: { jsonrpc: '2.0', id: body.id, result: { tools: [] } }
+  }));
+  const intercept = () => {
+    throw new Error('Intercepted before connecting');
+  };
+  const plain = vi.spyOn(http, 'request').mockImplementation(intercept);
+  const secure = vi.spyOn(https, 'request').mockImplementation(intercept);
+
+  const url = new URL('https://example.test:8443/mcp?route=a%2Fb');
+  await new HttpHeaderValidationScenario().run(testContext(url.href));
+
+  expect(plain).not.toHaveBeenCalled();
+  expect(secure).toHaveBeenCalled();
+  for (const [endpoint, options] of secure.mock.calls) {
+    expect(endpoint).toEqual(url);
+    expect(options).toMatchObject({ method: 'POST' });
+    expect(options).not.toHaveProperty('path');
+  }
+});
 
 describe('http-custom-header-server-validation — missing fixture policy', () => {
   test('emits untestable FAILUREs for every declared check when no x-mcp-header tool exists', async () => {
