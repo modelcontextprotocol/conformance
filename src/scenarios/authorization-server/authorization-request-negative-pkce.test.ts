@@ -1,0 +1,322 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  createAuthServer,
+  type AuthServerOptions
+} from '../client/auth/helpers/createAuthServer';
+import { ServerLifecycle } from '../client/auth/helpers/serverLifecycle';
+import { testScenarioContext } from '../../mock-server/testing';
+import type { CheckStatus, ConformanceCheck } from '../../types';
+import { startCallbackServer } from './auth/helpers/createCallbackServer';
+import { AuthorizationRequestNegativePkceScenario } from './authorization-request-negative-pkce';
+
+vi.mock('./auth/helpers/createCallbackServer', () => ({
+  startCallbackServer: vi.fn()
+}));
+
+const mockedStartCallbackServer = vi.mocked(startCallbackServer);
+
+const MISSING = 'authorization-request-pkce-missing-code-challenge-rejected';
+const METHOD = 'authorization-request-pkce-unsupported-method-invalid-request';
+const DETAIL =
+  'authorization-request-pkce-unsupported-method-error-description';
+const ALL_IDS = [MISSING, METHOD, DETAIL] as const;
+
+const statusOf = (
+  checks: ConformanceCheck[],
+  id: string
+): CheckStatus | undefined => checks.find((c) => c.id === id)?.status;
+
+function mockBrowser(authorizationEndpointPrefix: string) {
+  const printed: string[] = [];
+  vi.spyOn(console, 'log').mockImplementation((msg?: unknown) => {
+    if (
+      typeof msg === 'string' &&
+      msg.startsWith(authorizationEndpointPrefix)
+    ) {
+      printed.push(msg);
+    }
+  });
+  mockedStartCallbackServer.mockImplementation(
+    () =>
+      ({
+        waitForCallback: vi.fn().mockImplementation(async () => {
+          const authorizationRequest = printed[printed.length - 1];
+          if (!authorizationRequest) {
+            throw new Error('no authorization request was printed');
+          }
+          const res = await fetch(authorizationRequest, { redirect: 'manual' });
+          const location = res.headers.get('location');
+          if (!location) {
+            throw new Error('Timeout: No callback received');
+          }
+          return new URL(location, authorizationRequest).toString();
+        }),
+        close: vi.fn()
+      }) as any
+  );
+}
+
+/**
+ * Start an in-process test AS (real Express app), run the scenario against its
+ * live URL, and return the emitted checks.
+ *
+ * Like the CLI runner, the AS metadata is handed to the scenario through
+ * `details['authorization-server-metadata-endpoint']`; pass
+ * `withMetadata: false` to simulate a run where that scenario did not succeed.
+ */
+async function runAgainst(
+  asOptions: Partial<AuthServerOptions>,
+  client: { clientId?: string; clientSecret?: string } = {
+    clientId: 'test-client-id',
+    clientSecret: 'test-client-secret'
+  },
+  { withMetadata = true }: { withMetadata?: boolean } = {}
+): Promise<ConformanceCheck[]> {
+  const lifecycle = new ServerLifecycle();
+  const app = createAuthServer(testScenarioContext(), [], lifecycle.getUrl, {
+    loggingEnabled: false,
+    ...asOptions
+  });
+  await lifecycle.start(app);
+  try {
+    mockBrowser(lifecycle.getUrl());
+    const details: Record<string, unknown> = {};
+    if (withMetadata) {
+      const res = await fetch(
+        `${lifecycle.getUrl()}/.well-known/oauth-authorization-server`
+      );
+      details['authorization-server-metadata-endpoint'] = {
+        body: await res.json()
+      };
+    }
+    return await new AuthorizationRequestNegativePkceScenario().run(
+      { url: lifecycle.getUrl(), port: 45679, ...client },
+      details
+    );
+  } finally {
+    await lifecycle.stop();
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('AuthorizationRequestNegativePkceScenario — compliant AS', () => {
+  it('emits all three checks as SUCCESS', async () => {
+    const checks = await runAgainst({ authorizationPkceValidation: 'enforce' });
+    expect(checks.map((c) => c.id).sort()).toEqual([...ALL_IDS].sort());
+    for (const id of ALL_IDS) {
+      expect(statusOf(checks, id)).toBe('SUCCESS');
+    }
+  });
+
+  it('opens one browser round-trip per authorization request', async () => {
+    await runAgainst({ authorizationPkceValidation: 'enforce' });
+    expect(mockedStartCallbackServer).toHaveBeenCalledTimes(2);
+    expect(mockedStartCallbackServer).toHaveBeenCalledWith(45679);
+  });
+
+  it('records the error response as evidence', async () => {
+    const checks = await runAgainst({ authorizationPkceValidation: 'enforce' });
+    const method = checks.find((c) => c.id === METHOD);
+    expect(method?.details).toMatchObject({
+      error: 'invalid_request',
+      codeIssued: false
+    });
+    expect(
+      new URL((method?.details as any).authorizationRequest).searchParams.get(
+        'code_challenge_method'
+      )
+    ).toBe('x-conformance-unsupported');
+  });
+
+  it('accepts an iss parameter that matches the metadata issuer', async () => {
+    const checks = await runAgainst({
+      authorizationPkceValidation: 'enforce',
+      issInRedirect: 'correct'
+    });
+    for (const id of ALL_IDS) {
+      expect(statusOf(checks, id)).toBe('SUCCESS');
+    }
+  });
+});
+
+describe('AuthorizationRequestNegativePkceScenario — one-defect isolation', () => {
+  it('fails the missing-code_challenge check when the AS issues a code without PKCE', async () => {
+    const checks = await runAgainst({
+      authorizationPkceValidation: 'allow-missing-code-challenge'
+    });
+    expect(statusOf(checks, MISSING)).toBe('FAILURE');
+    expect(statusOf(checks, METHOD)).toBe('SUCCESS');
+    expect(statusOf(checks, DETAIL)).toBe('SUCCESS');
+  });
+
+  it('fails the invalid_request check when the AS uses another error code', async () => {
+    const checks = await runAgainst({
+      authorizationPkceValidation: 'wrong-error-code'
+    });
+    expect(statusOf(checks, METHOD)).toBe('FAILURE');
+    expect(checks.find((c) => c.id === METHOD)?.errorMessage).toContain(
+      'error=access_denied'
+    );
+    expect(statusOf(checks, MISSING)).toBe('SUCCESS');
+    expect(statusOf(checks, DETAIL)).toBe('SUCCESS');
+  });
+
+  it('warns (SHOULD) when the error response carries no error_description or error_uri', async () => {
+    const checks = await runAgainst({
+      authorizationPkceValidation: 'no-error-description'
+    });
+    expect(statusOf(checks, DETAIL)).toBe('WARNING');
+    expect(statusOf(checks, MISSING)).toBe('SUCCESS');
+    expect(statusOf(checks, METHOD)).toBe('SUCCESS');
+  });
+
+  it('fails the invalid_request check when the AS accepts an unsupported method', async () => {
+    const checks = await runAgainst({
+      authorizationPkceValidation: 'allow-unsupported-method'
+    });
+    expect(statusOf(checks, METHOD)).toBe('FAILURE');
+    expect(checks.find((c) => c.id === METHOD)?.errorMessage).toContain(
+      'issued an authorization code'
+    );
+    // No error response, so neither error_description nor error_uri → warning.
+    expect(statusOf(checks, DETAIL)).toBe('WARNING');
+    expect(statusOf(checks, MISSING)).toBe('SUCCESS');
+  });
+
+  it('fails the MUST checks when the AS issues a code alongside the error', async () => {
+    const checks = await runAgainst({
+      authorizationPkceValidation: 'error-with-code'
+    });
+    for (const id of [MISSING, METHOD]) {
+      const check = checks.find((c) => c.id === id);
+      expect(check?.status).toBe('FAILURE');
+      expect(check?.errorMessage).toContain('issued an authorization code');
+      expect(check?.details).toMatchObject({
+        error: 'invalid_request',
+        codeIssued: true
+      });
+    }
+    // The error response itself still explains the problem.
+    expect(statusOf(checks, DETAIL)).toBe('SUCCESS');
+  });
+
+  it('fails every check against an AS that does not validate PKCE at all', async () => {
+    const checks = await runAgainst({});
+    expect(statusOf(checks, MISSING)).toBe('FAILURE');
+    expect(statusOf(checks, METHOD)).toBe('FAILURE');
+    expect(statusOf(checks, DETAIL)).toBe('WARNING');
+  });
+
+  it('fails the MUST checks when the redirect carries a mismatched iss', async () => {
+    const checks = await runAgainst({
+      authorizationPkceValidation: 'enforce',
+      issInRedirect: 'wrong'
+    });
+    for (const id of [MISSING, METHOD]) {
+      const check = checks.find((c) => c.id === id);
+      expect(check?.status).toBe('FAILURE');
+      expect(check?.errorMessage).toContain('Invalid iss parameter');
+    }
+    expect(statusOf(checks, DETAIL)).toBe('SUCCESS');
+  });
+});
+
+describe('AuthorizationRequestNegativePkceScenario — authorization response handling', () => {
+  it('fails the MUST checks when state does not round-trip', async () => {
+    // A redirect whose state is not the one the scenario sent.
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    mockedStartCallbackServer.mockImplementation(
+      () =>
+        ({
+          waitForCallback: vi
+            .fn()
+            .mockResolvedValue(
+              'http://127.0.0.1:45679/callback?error=invalid_request&error_description=x&state=forged'
+            ),
+          close: vi.fn()
+        }) as any
+    );
+    const checks = await new AuthorizationRequestNegativePkceScenario().run(
+      { url: 'http://as.example', port: 45679, clientId: 'test-client-id' },
+      {
+        'authorization-server-metadata-endpoint': {
+          body: {
+            issuer: 'http://as.example',
+            authorization_endpoint: 'http://as.example/authorize'
+          }
+        }
+      }
+    );
+    for (const id of [MISSING, METHOD]) {
+      const check = checks.find((c) => c.id === id);
+      expect(check?.status).toBe('FAILURE');
+      expect(check?.errorMessage).toContain('Invalid state parameter: forged');
+    }
+  });
+
+  it('fails the checks when no callback arrives', async () => {
+    mockedStartCallbackServer.mockImplementation(
+      () =>
+        ({
+          waitForCallback: vi
+            .fn()
+            .mockRejectedValue(new Error('Timeout: No callback received')),
+          close: vi.fn()
+        }) as any
+    );
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const checks = await new AuthorizationRequestNegativePkceScenario().run(
+      { url: 'http://as.example', port: 45679, clientId: 'test-client-id' },
+      {
+        'authorization-server-metadata-endpoint': {
+          body: {
+            issuer: 'http://as.example',
+            authorization_endpoint: 'http://as.example/authorize'
+          }
+        }
+      }
+    );
+    expect(checks.map((c) => c.id).sort()).toEqual([...ALL_IDS].sort());
+    expect(statusOf(checks, MISSING)).toBe('FAILURE');
+    expect(statusOf(checks, METHOD)).toBe('FAILURE');
+    expect(statusOf(checks, DETAIL)).toBe('WARNING');
+    for (const check of checks) {
+      expect(check.errorMessage).toBe('Timeout: No callback received');
+    }
+  });
+});
+
+describe('AuthorizationRequestNegativePkceScenario — missing prerequisites', () => {
+  it('fails every check when the metadata scenario result is unavailable', async () => {
+    const checks = await runAgainst(
+      { authorizationPkceValidation: 'enforce' },
+      undefined,
+      { withMetadata: false }
+    );
+    expect(checks.map((c) => c.id).sort()).toEqual([...ALL_IDS].sort());
+    for (const check of checks) {
+      expect(check.status).toBe('FAILURE');
+      expect(check.errorMessage).toBe('Invalid authorization server metadata');
+    }
+  });
+
+  it('skips every check without a client_id', async () => {
+    const checks = await runAgainst(
+      { authorizationPkceValidation: 'enforce' },
+      {}
+    );
+    expect(checks.map((c) => c.id).sort()).toEqual([...ALL_IDS].sort());
+    for (const check of checks) {
+      expect(check.status).toBe('SKIPPED');
+      expect(check.errorMessage).toContain('--client-id');
+    }
+    expect(mockedStartCallbackServer).not.toHaveBeenCalled();
+  });
+});
