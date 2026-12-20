@@ -66,6 +66,38 @@ export const AuthorizationServerOptionsSchema = z.object({
       'Resource must not include a fragment'
     )
     .optional(),
+  // CIMD client_id URLs MUST use https (draft §3); loopback http is accepted
+  // for local/CI runs against an authorization server that can fetch loopback.
+  cimdDocumentBaseUrl: z
+    .string()
+    .refine(
+      (value) => URL.canParse(value),
+      'CIMD document base URL must be a valid URL'
+    )
+    .refine((value) => {
+      if (!URL.canParse(value)) return true;
+      const url = new URL(value);
+      const isLoopback =
+        url.hostname === '127.0.0.1' ||
+        url.hostname === 'localhost' ||
+        url.hostname === '[::1]';
+      return (
+        url.protocol === 'https:' || (url.protocol === 'http:' && isLoopback)
+      );
+    }, 'CIMD document base URL must use https (or http on loopback)')
+    .refine(
+      (value) =>
+        !URL.canParse(value) ||
+        (!new URL(value).search && !new URL(value).hash),
+      'CIMD document base URL must not include a query or fragment'
+    )
+    .refine(
+      (value) =>
+        !URL.canParse(value) ||
+        (!new URL(value).username && !new URL(value).password),
+      'CIMD document base URL must not include credentials'
+    )
+    .optional(),
   port: z
     .number()
     .int('Port must be an integer')
