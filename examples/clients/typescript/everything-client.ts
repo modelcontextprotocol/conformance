@@ -337,6 +337,53 @@ async function runRequestMetadataClient(serverUrl: string): Promise<void> {
 registerScenario('request-metadata', runRequestMetadataClient);
 
 // ============================================================================
+// client-request-timeout: give up on a hung call at the per-request timeout
+// ============================================================================
+
+async function runRequestTimeoutClient(serverUrl: string): Promise<void> {
+  const ctx = parseContext();
+  if (ctx.name !== 'client-request-timeout') {
+    throw new Error(`Unexpected context for ${ctx.name}`);
+  }
+  const timeout = ctx.requestTimeoutMs;
+  if (useStatelessLifecycle()) {
+    // Aborting the fetch closes the response stream: the 2026-07-28
+    // cancellation signal on Streamable HTTP.
+    const timedFetch: FetchLike = (url, init) =>
+      fetch(url, { ...init, signal: AbortSignal.timeout(timeout) });
+    await statelessRequest(serverUrl, 'tools/list');
+    await statelessRequest(
+      serverUrl,
+      'tools/call',
+      { name: 'test_hung_tool', arguments: {} },
+      timedFetch
+    ).catch((e) => logger.debug('tools/call gave up:', String(e)));
+    // Give the server a moment to see the closed stream before exiting.
+    await new Promise((r) => setTimeout(r, 200));
+    return;
+  }
+
+  const client = new Client(
+    { name: 'test-client', version: '1.0.0' },
+    { capabilities: {} }
+  );
+  const transport = new StreamableHTTPClientTransport(new URL(serverUrl));
+  await client.connect(transport);
+  // The SDK sends notifications/cancelled when its per-request timeout fires.
+  await client
+    .callTool({ name: 'test_hung_tool', arguments: {} }, undefined, {
+      timeout
+    })
+    .catch((e) => logger.debug('tools/call gave up:', String(e)));
+  // The SDK sends that notification without awaiting it; closing the
+  // transport at once would abort the POST that carries it.
+  await new Promise((r) => setTimeout(r, 200));
+  await transport.close();
+}
+
+registerScenario('client-request-timeout', runRequestTimeoutClient);
+
+// ============================================================================
 // Auth scenarios - well-behaved client
 // ============================================================================
 

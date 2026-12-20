@@ -130,6 +130,9 @@ not_scored:
   - scenario: json-schema-2020-12-preservation
     leg: client
     reason: added-after-release
+  - scenario: client-request-timeout
+    leg: client
+    reason: added-after-release
   - scenario: tasks-lifecycle
     leg: server
     reason: extension
