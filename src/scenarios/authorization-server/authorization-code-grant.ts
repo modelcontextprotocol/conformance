@@ -60,7 +60,7 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
 - Content-Type header of token response MUST be application/json
 - Cache-Control header of token response MUST be no-store
 - Token response MUST return a JSON response including access_token and token_type
-- An authorization request without a code_challenge MUST be answered with the invalid_request authorization error response, an error redirect to the redirect URI (RFC 7636 §4.4.1, RFC 6749 §4.1.2.1); a code_verifier is accepted only if a code_challenge was sent (RFC 9700 §2.1.1)
+- An authorization request without a code_challenge MUST be answered with the invalid_request authorization error response, an error redirect to the redirect URI (RFC 7636 §4.4.1, RFC 6749 §4.1.2.1); a code issued to such a request MUST NOT be redeemable with a code_verifier (RFC 9700 §2.1.1). That a public client's request without a code_challenge is rejected (OAuth 2.1 §4.1.2.1) is not checked, because the tester does not say whether the client is public
 - An error redirect to the redirect URI MUST carry the state of the request (RFC 6749 §4.1.2.1)
 - The server MUST NOT redirect to a redirect URI that is not an exact match of a registered one (RFC 9700 §2.1; RFC 6749 §4.1.2.1)
 

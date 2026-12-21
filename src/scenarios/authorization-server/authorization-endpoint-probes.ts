@@ -14,6 +14,14 @@
  * and fails only when it is seen to be violated. Anything else, such as a
  * login page, a refusal whose reason is not visible, a server error or a
  * timeout, is "not testable": red, with the reason, and never a pass.
+ *
+ * Scope of `pkce-downgrade`: it shows downgrade protection, not that PKCE is
+ * enforced for a public client. OAuth 2.1 4.1.2.1 says an authorization server
+ * MUST reject a request without a code_challenge from a public client, but the
+ * tester does not say what kind of client it is, and that is not inferred from
+ * a missing secret or the authentication method. So a code that is issued to
+ * such a request and then cannot be redeemed with a verifier passes, with a
+ * note in its details that public-client enforcement was not checked.
  */
 import { request } from 'undici';
 import { createHash, randomBytes } from 'crypto';
@@ -298,7 +306,7 @@ const PKCE_DOWNGRADE = {
   id: 'pkce-downgrade',
   name: 'PKCEDowngrade',
   description:
-    'Authorization request without a code_challenge gets an invalid_request error redirect, or the code it gets cannot be redeemed with a code_verifier'
+    'Authorization request without a code_challenge gets an invalid_request error redirect, or the code it gets cannot be redeemed with a code_verifier (downgrade protection; whether a public client is rejected is not checked)'
 };
 const ERROR_REDIRECT_STATE = {
   id: 'error-redirect-state',
@@ -443,7 +451,18 @@ function pkceDowngradeCheck(
 ): ConformanceCheck {
   const { id, name, description } = PKCE_DOWNGRADE;
   const refs = PKCE_REFS;
-  const details = { response: describeProbe(probe), redemption };
+  const details = {
+    response: describeProbe(probe),
+    redemption,
+    // A code was issued: OAuth 2.1 4.1.2.1 requires a public client's request
+    // to be rejected, which is not established here.
+    ...(probe.kind === 'code'
+      ? {
+          notChecked:
+            'public-client enforcement: OAuth 2.1 4.1.2.1 requires rejecting a request without a code_challenge from a public client, and the tester does not say whether the client is public'
+        }
+      : {})
+  };
   const untestable = (reason: string) =>
     untestableCheck(id, name, description, reason, refs);
 

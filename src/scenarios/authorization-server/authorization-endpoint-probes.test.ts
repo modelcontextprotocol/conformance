@@ -354,6 +354,28 @@ describe('authorization endpoint probes', () => {
         }
       );
 
+      it('passes when the verifier is refused, and records that public-client enforcement was not checked', async () => {
+        serve({
+          control: PAGE,
+          downgrade: issued,
+          token: json(400, { error: 'invalid_grant' })
+        });
+        const check = (await run())['pkce-downgrade'];
+        expect(check.status).toBe('SUCCESS');
+        expect(check.description).toContain('not checked');
+        expect(check.details?.notChecked).toContain(
+          'public-client enforcement'
+        );
+        expect(check.details?.notChecked).toContain('OAuth 2.1 4.1.2.1');
+      });
+
+      it('does not add that note when an error redirect refused the request', async () => {
+        serve({ control: PAGE, downgrade: errorRedirect('invalid_request') });
+        const check = (await run())['pkce-downgrade'];
+        expect(check.status).toBe('SUCCESS');
+        expect(check.details?.notChecked).toBeUndefined();
+      });
+
       it('fails when the code can be redeemed with a code_verifier', async () => {
         serve({
           control: PAGE,
