@@ -5,19 +5,26 @@ import {
   ClientScenarioForAuthorizationServer,
   ConformanceCheck
 } from '../../types';
-import { startCallbackServer } from '../authorization-server/auth/helpers/createCallbackServer';
+import { request } from 'undici';
+import { createHash, randomBytes } from 'crypto';
+import { AuthorizationServerOptions } from '../../schemas';
+import { SpecReferences } from './auth/spec-references';
+import {
+  buildAuthorizationRequest,
+  redirectUri,
+  validateAuthorizationResponse,
+  waitForAuthorizationResponse
+} from './auth/helpers/authorizationRequest';
 import {
   selectTokenAuthMethod,
   UNSUPPORTED_TOKEN_AUTH_METHODS_REASON,
   type TokenAuthMethod
-} from '../authorization-server/auth/helpers/selectTokenAuthMethod';
-import { request } from 'undici';
-import { createHash, randomBytes } from 'crypto';
-import { AuthorizationServerOptions } from '../../schemas';
-import { SpecReferences } from '../authorization-server/auth/spec-references';
-
-const REDIRECT_URI_ORIGIN = 'http://127.0.0.1';
-const REDIRECT_URI_PATH = '/callback';
+} from './auth/helpers/selectTokenAuthMethod';
+import {
+  negativePkceChecksWithStatus,
+  negativePkceChecksUntestable,
+  runNegativePkceChecks
+} from './authorization-code-grant/negative-pkce';
 
 const REDACTED_KEYS = ['access_token', 'refresh_token', 'id_token'] as const;
 
@@ -51,13 +58,9 @@ function redactTokens(body: Record<string, unknown>): Record<string, unknown> {
 }
 
 export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthorizationServer {
-  private state = randomBytes(32).toString('base64url');
-  private codeVerifier = '';
-  private codeChallenge = '';
   name = 'authorization-code-grant';
   readonly source = { introducedIn: '2025-03-26' } as const;
   description = `Test authorization code grant.
-
 **Authorization Server Implementation Requirements:**
 
 **Endpoint**: \`authorization endpoint\`, \`token endpoint\`
@@ -73,121 +76,144 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
 - HTTP response status code of token response MUST be 200 OK
 - Content-Type header of token response MUST be application/json
 - Cache-Control header of token response MUST be no-store
-- Token response MUST return a JSON response including access_token and token_type`;
+- Token response MUST return a JSON response including access_token and token_type
+- The authorization server MUST reject an authorization request without \`code_challenge\` from either a public or confidential client (OAuth 2.1 §4.1.1, §7.5.2)
+- The authorization server MUST return \`error=invalid_request\` when the requested \`code_challenge_method\` is unsupported (OAuth 2.1 §4.1.2.1)
+- The error response for an unsupported \`code_challenge_method\` SHOULD explain the problem via \`error_description\` or \`error_uri\` (OAuth 2.1 §4.1.2.1)`;
 
   async run(
     options: AuthorizationServerOptions,
     details: Record<string, unknown>
   ): Promise<ConformanceCheck[]> {
+    // Prerequisites shared by every check group of this scenario.
+    if (!options.clientId) {
+      return [
+        this.skippedCheck('authorization-code-grant requires --client-id'),
+        ...negativePkceChecksWithStatus(
+          'SKIPPED',
+          'requires the client_id of a registered client (pass --client-id)'
+        )
+      ];
+    }
+
+    const resultMetadata = details[
+      'authorization-server-metadata-endpoint'
+    ] as {
+      body?: Record<string, any>;
+    };
+    const metadata = resultMetadata?.body;
+    if (!metadata) {
+      return [
+        this.failureCheck('Invalid authorization server metadata'),
+        ...negativePkceChecksWithStatus(
+          'FAILURE',
+          'Invalid authorization server metadata'
+        )
+      ];
+    }
+    if (!metadata.authorization_endpoint) {
+      return [
+        this.failureCheck(
+          'Unable to obtain authorization endpoint from metadata'
+        ),
+        ...negativePkceChecksWithStatus(
+          'FAILURE',
+          'Unable to obtain authorization endpoint from metadata'
+        )
+      ];
+    }
+
+    const grant = await this.runAuthorizationCodeGrant(metadata, options);
+    if (grant.callbackReceived === false) {
+      return [
+        grant.check,
+        ...negativePkceChecksUntestable(
+          'authorization-code-grant received no authorization response; fix the client/redirect URI setup first'
+        )
+      ];
+    }
+
+    // Failures after a callback and unsupported token auth methods must not
+    // hide the independent negative checks.
+    return [grant.check, ...(await runNegativePkceChecks(metadata, options))];
+  }
+
+  // ----- happy path: authorization request -> code -> token -----
+  private async runAuthorizationCodeGrant(
+    metadata: Record<string, any>,
+    options: AuthorizationServerOptions
+  ): Promise<{ check: ConformanceCheck; callbackReceived?: boolean }> {
+    let callbackReceived: boolean | undefined;
     try {
-      if (!options.clientId) {
-        return [
-          this.skippedCheck('authorization-code-grant requires --client-id')
-        ];
-      }
-
-      this.state = randomBytes(32).toString('base64url');
-      this.codeVerifier = randomBytes(32).toString('base64url');
-      this.codeChallenge = createHash('sha256')
-        .update(this.codeVerifier)
-        .digest('base64url');
-
-      const resultMetadata = details[
-        'authorization-server-metadata-endpoint'
-      ] as { body?: Record<string, unknown> };
-      if (!resultMetadata?.body) {
-        throw new Error('Invalid authorization server metadata');
-      }
-      const metadata = resultMetadata.body;
-
       // Decide how we'll authenticate to the token endpoint *before*
       // binding a port and asking the user to open a browser.
       const authMethod = selectTokenAuthMethod(metadata, options.clientSecret);
       if (authMethod === null) {
-        return [this.skippedCheck(UNSUPPORTED_TOKEN_AUTH_METHODS_REASON)];
+        return {
+          check: this.skippedCheck(UNSUPPORTED_TOKEN_AUTH_METHODS_REASON)
+        };
       }
 
-      const callback = startCallbackServer(options.port);
-      try {
-        const authorizationRequest = this.buildAuthorizationRequest(
-          metadata,
-          options
-        );
-        console.log(
-          `Ensure ${REDIRECT_URI_ORIGIN}:${options.port}${REDIRECT_URI_PATH} is registered as a redirect URI for client '${options.clientId}'.`
-        );
-        console.log(
-          'Access the following URL in your browser and complete the authentication process.'
-        );
-        console.log(authorizationRequest);
-        console.log('');
-        console.log(
-          'Waiting up to 5 minutes for the authorization callback...'
-        );
-
-        const authorizationResponseUrl =
-          await callback.waitForCallback(300_000);
-
-        const errors: string[] = [];
-        const code = this.validateAuthorizationResponse(
-          authorizationResponseUrl,
-          metadata,
-          options,
-          errors
-        );
-
-        const tokenResponse = await this.requestToken(
-          metadata,
-          options,
-          code,
-          authMethod
-        );
-        this.validateTokenResponse(tokenResponse, errors);
-
-        if (errors.length > 0) {
-          return [this.failureCheck(errors.join(', '))];
+      const codeVerifier = randomBytes(32).toString('base64url');
+      const authorizationRequest = buildAuthorizationRequest(
+        metadata,
+        options,
+        {
+          code_challenge: createHash('sha256')
+            .update(codeVerifier)
+            .digest('base64url'),
+          code_challenge_method: 'S256'
         }
+      );
 
-        return [
-          this.successCheck({
-            authorizationRequest,
-            authorizationResponseUrl,
-            body: redactTokens(tokenResponse.body)
-          })
-        ];
-      } finally {
-        callback.close();
+      callbackReceived = false;
+      const authorizationResponseUrl = await waitForAuthorizationResponse(
+        authorizationRequest,
+        options
+      );
+      callbackReceived = true;
+
+      const errors: string[] = [];
+      const code = this.validateAuthorizationResponse(
+        authorizationResponseUrl,
+        authorizationRequest.state,
+        metadata,
+        options,
+        errors
+      );
+
+      const tokenResponse = await this.requestToken(
+        metadata,
+        options,
+        code,
+        codeVerifier,
+        authMethod
+      );
+      this.validateTokenResponse(tokenResponse, errors);
+
+      if (errors.length > 0) {
+        return {
+          check: this.failureCheck(errors.join(', ')),
+          callbackReceived
+        };
       }
+
+      return {
+        check: this.successCheck({
+          authorizationRequest: authorizationRequest.url,
+          authorizationResponseUrl,
+          body: redactTokens(tokenResponse.body)
+        }),
+        callbackReceived
+      };
     } catch (error) {
-      return [this.failureCheck(error)];
+      return { check: this.failureCheck(error), callbackReceived };
     }
-  }
-
-  private buildAuthorizationRequest(
-    metadata: any,
-    options: AuthorizationServerOptions
-  ): string {
-    if (!metadata?.authorization_endpoint) {
-      throw new Error('Unable to obtain authorization endpoint from metadata');
-    }
-
-    const params = new URLSearchParams({
-      response_type: 'code',
-      client_id: options.clientId ?? '',
-      state: this.state,
-      redirect_uri: `${REDIRECT_URI_ORIGIN}:${options.port}${REDIRECT_URI_PATH}`,
-      code_challenge: this.codeChallenge,
-      code_challenge_method: 'S256'
-    });
-    if (options.resource) {
-      params.set('resource', options.resource);
-    }
-
-    return `${metadata.authorization_endpoint}?${params.toString()}`;
   }
 
   private validateAuthorizationResponse(
     responseUrl: string,
+    expectedState: string,
     metadata: any,
     options: AuthorizationServerOptions,
     errors: string[]
@@ -202,20 +228,14 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
       throw new Error(`Authorization error: ${error} ${desc ?? ''}`.trim());
     }
 
-    if (url.origin !== REDIRECT_URI_ORIGIN + ':' + options.port) {
-      errors.push(`Invalid origin of redirect URL: ${url.origin}`);
-    }
-    if (url.pathname !== REDIRECT_URI_PATH) {
-      errors.push(`Invalid path of redirect URL: ${url.pathname}`);
-    }
+    const { redirectErrors, stateError, issuerError } =
+      validateAuthorizationResponse(url, expectedState, metadata, options);
+    errors.push(...redirectErrors);
 
     // CSRF binding: state mismatch is fatal — never proceed to token
     // exchange with an unbound authorization response.
-    const state = url.searchParams.getAll('state');
-    if (state.length !== 1 || state[0] !== this.state) {
-      throw new Error(
-        `Invalid state parameter: ${state.join(',') || 'missing'}`
-      );
+    if (stateError) {
+      throw new Error(stateError);
     }
 
     const code = url.searchParams.getAll('code');
@@ -223,11 +243,8 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
       throw new Error(`Invalid code parameter: ${code.join(',') || 'missing'}`);
     }
 
-    const iss = url.searchParams.getAll('iss');
-    if (iss.length > 0) {
-      if (iss.length !== 1 || iss[0] !== metadata.issuer) {
-        errors.push(`Invalid iss parameter: ${iss}`);
-      }
+    if (issuerError) {
+      errors.push(issuerError);
     }
 
     return code[0];
@@ -237,19 +254,18 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
     metadata: any,
     options: AuthorizationServerOptions,
     code: string,
+    codeVerifier: string,
     authMethod: TokenAuthMethod
   ): Promise<{ body: any; headers: any }> {
     if (!metadata?.token_endpoint) {
       throw new Error('Unable to obtain token endpoint from metadata');
     }
 
-    const redirectUri = `${REDIRECT_URI_ORIGIN}:${options.port}${REDIRECT_URI_PATH}`;
-
     const params = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
-      redirect_uri: redirectUri,
-      code_verifier: this.codeVerifier
+      redirect_uri: redirectUri(options),
+      code_verifier: codeVerifier
     });
     if (options.resource) {
       params.set('resource', options.resource);
