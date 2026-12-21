@@ -23,11 +23,12 @@ function octokitWith(releases: Release[]): Octokit {
   } as unknown as Octokit;
 }
 
-async function check(releases: Release[]) {
+async function check(releases: Release[], tagPrefix?: string) {
   return checkStableRelease(
     octokitWith(releases),
     'modelcontextprotocol',
-    'sdk'
+    'sdk',
+    tagPrefix
   );
 }
 
@@ -111,6 +112,34 @@ describe('checkStableRelease', () => {
 
   it('fails when the repo has no releases', async () => {
     expect(await check([])).toMatchObject({
+      status: 'fail',
+      version: null,
+      is_stable: false
+    });
+  });
+
+  it('ignores releases from sibling packages when a tag prefix is given', async () => {
+    expect(
+      await check(
+        [{ tag_name: 'adapter-v0.1.0' }, { tag_name: 'sdk-v2.2.0' }],
+        'sdk-v'
+      )
+    ).toMatchObject({ status: 'pass', version: '2.2.0' });
+  });
+
+  it('ignores drafts matching the tag prefix', async () => {
+    expect(
+      await check(
+        [{ tag_name: 'sdk-v3.0.0', draft: true }, { tag_name: 'sdk-v2.2.0' }],
+        'sdk-v'
+      )
+    ).toMatchObject({ status: 'pass', version: '2.2.0' });
+  });
+
+  it('fails when no release matches the tag prefix', async () => {
+    expect(
+      await check([{ tag_name: 'adapter-v0.1.0' }], 'sdk-v')
+    ).toMatchObject({
       status: 'fail',
       version: null,
       is_stable: false
