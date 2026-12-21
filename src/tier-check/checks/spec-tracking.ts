@@ -8,7 +8,8 @@ const LEAD_MS = 24 * 60 * 60 * 1000;
 export async function checkSpecTracking(
   octokit: Octokit,
   owner: string,
-  repo: string
+  repo: string,
+  tagPrefix?: string
 ): Promise<SpecTrackingResult> {
   try {
     // Get latest spec release from modelcontextprotocol/modelcontextprotocol
@@ -23,9 +24,11 @@ export async function checkSpecTracking(
     const { data: sdkReleases } = await octokit.repos.listReleases({
       owner,
       repo,
-      per_page: 50
+      per_page: tagPrefix ? 100 : 50
     });
-    const nonDraftSdkReleases = sdkReleases.filter((r) => !r.draft);
+    const nonDraftSdkReleases = sdkReleases.filter(
+      (r) => !r.draft && (!tagPrefix || r.tag_name.startsWith(tagPrefix))
+    );
 
     if (!latestSpec || nonDraftSdkReleases.length === 0) {
       return {

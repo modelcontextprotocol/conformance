@@ -157,6 +157,10 @@ export function createTierCheckCommand(): Command {
       '--requirements <revision>',
       'Score against the frozen requirement set for a spec revision (e.g. 2026-07-28), so the SDK is measured against the suite as it stood when that revision shipped'
     )
+    .option(
+      '--tag-prefix <prefix>',
+      'Only consider releases whose tag starts with this prefix (monorepos with per-package tags, e.g. "sdk-v")'
+    )
     .action(async (options) => {
       const sdkMode =
         options.sdk !== undefined || options.sdkPath !== undefined;
@@ -408,18 +412,22 @@ export function createTierCheckCommand(): Command {
             console.error('  \u2713 P0 Resolution');
             return r;
           }),
-          checkStableRelease(octokit, owner, repo).then((r) => {
-            console.error('  \u2713 Stable Release');
-            return r;
-          }),
+          checkStableRelease(octokit, owner, repo, options.tagPrefix).then(
+            (r) => {
+              console.error('  \u2713 Stable Release');
+              return r;
+            }
+          ),
           checkPolicySignals(octokit, owner, repo, options.branch).then((r) => {
             console.error('  \u2713 Policy Signals');
             return r;
           }),
-          checkSpecTracking(octokit, owner, repo).then((r) => {
-            console.error('  \u2713 Spec Tracking');
-            return r;
-          })
+          checkSpecTracking(octokit, owner, repo, options.tagPrefix).then(
+            (r) => {
+              console.error('  \u2713 Spec Tracking');
+              return r;
+            }
+          )
         ]);
       } catch (error) {
         console.error(
