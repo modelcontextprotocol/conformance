@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AuthorizationCodeGrantScenario } from './authorization-code-grant.js';
+import type { ConformanceCheck } from '../../types';
 import { request } from 'undici';
-import { startCallbackServer } from '../authorization-server/auth/helpers/createCallbackServer';
+import { startCallbackServer } from './auth/helpers/createCallbackServer';
 
 vi.mock('undici', () => ({
   request: vi.fn()
@@ -53,16 +54,37 @@ const DETAILS_PRIVATE_KEY_JWT = {
   }
 };
 
+/**
+ * Stand in for the user's browser: answer every authorization request the
+ * scenario prints with the URL `buildUrl` returns for that request's state.
+ *
+ * The tests here only look at the `authorization-code-grant` check.
+ */
 function mockCallbackServer(
-  scenario: AuthorizationCodeGrantScenario,
+  _scenario: AuthorizationCodeGrantScenario,
   buildUrl: (state: string) => string
 ) {
+  const printed: string[] = [];
+  vi.spyOn(console, 'log').mockImplementation((msg?: unknown) => {
+    if (typeof msg === 'string' && msg.startsWith(AUTHORIZATION_ENDPOINT)) {
+      printed.push(msg);
+    }
+  });
   mockedStartCallbackServer.mockReturnValue({
     waitForCallback: vi.fn().mockImplementation(async () => {
-      return buildUrl((scenario as any).state);
+      const state = new URL(printed[printed.length - 1]).searchParams.get(
+        'state'
+      );
+      return buildUrl(state ?? '');
     }),
     close: vi.fn()
   } as any);
+}
+
+function grantCheck(checks: ConformanceCheck[]): ConformanceCheck {
+  const matches = checks.filter((c) => c.id === 'authorization-code-grant');
+  expect(matches).toHaveLength(1);
+  return matches[0];
 }
 
 function mockTokenResponse(body: Record<string, unknown>) {
@@ -83,6 +105,10 @@ describe('AuthorizationCodeGrantScenario', () => {
     vi.clearAllMocks();
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('returns SUCCESS for valid authorization response and token response', async () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
@@ -100,9 +126,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('SUCCESS');
     expect(check.errorMessage).toBeUndefined();
@@ -132,9 +156,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Invalid state parameter');
@@ -154,9 +176,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Authorization error: access_denied');
@@ -173,9 +193,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Invalid code parameter');
@@ -197,9 +215,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Invalid iss parameter');
@@ -219,9 +235,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Missing access_token');
@@ -241,9 +255,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Missing token_type');
@@ -273,9 +285,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Invalid Content-Type');
@@ -305,9 +315,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Invalid Cache-Control');
@@ -420,9 +428,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS_PRIVATE_KEY_JWT);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('SKIPPED');
   });
