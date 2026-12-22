@@ -1,6 +1,6 @@
 /**
  * Shared helpers for the call statements extension scenario
- * (`io.modelcontextprotocol/call-statements`, agents-ig PR 31, revision 0.5).
+ * (`io.modelcontextprotocol/call-statements`, agents-ig PR 31, revision 0.6).
  *
  * 9997 is a placeholder number: see the header of src/seps/sep-9997.yaml.
  */
@@ -16,10 +16,18 @@ export const CALL_STATEMENTS_EXTENSION_ID =
   'io.modelcontextprotocol/call-statements';
 export const INVOCATION_ID_KEY = 'io.modelcontextprotocol/invocation-id';
 export const CALL_STATEMENT_KEY = 'io.modelcontextprotocol/call-statement';
-export const CALL_STATEMENTS_REVISION = '0.5';
+export const CALL_STATEMENTS_REVISION = '0.6';
+/** Marks the answer to a repeat of an accepted invocation id (Composition with Tasks, item 6). */
+export const INVOCATION_REPLAY_KEY =
+  'io.modelcontextprotocol/invocation-replay';
+export const TASKS_EXTENSION_ID = 'io.modelcontextprotocol/tasks';
 
 /** The diagnostic tool the scenario drives. See src/seps/sep-9997.yaml. */
 export const FIXTURE_TOOL = 'call_statements_conformance_fixture';
+/** Optional: a tool that creates a task, for the Composition with Tasks rows. */
+export const FIXTURE_TASK_TOOL = 'call_statements_conformance_task';
+/** Optional: how many times the task tool's handler ran for one `run` key. */
+export const FIXTURE_TASK_RUNS_TOOL = 'call_statements_conformance_task_runs';
 
 export const DISPOSITIONS = [
   'completed',
@@ -36,10 +44,10 @@ export const SIGNING_PREFIX = Buffer.concat([
 ]);
 
 const PROPOSAL =
-  'https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md';
+  'https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md';
 
 export const SEP_9997_REF: SpecReference = {
-  id: 'agents-ig#31 (call statements, revision 0.5)',
+  id: 'agents-ig#31 (call statements, revision 0.6)',
   url: `${PROPOSAL}#specification`
 };
 
@@ -178,7 +186,7 @@ export function verifyStatement(
     return {
       ok: false,
       unsupported: true,
-      reason: `algorithm ${String(jwk.alg)} is not defined by revision 0.5`
+      reason: `algorithm ${String(jwk.alg)} is not defined by revision 0.6`
     };
   } catch (e) {
     return { ok: false, reason: `verification error: ${(e as Error).message}` };
@@ -244,4 +252,36 @@ export function isKeysUrl(value: unknown, serverUrl: string): boolean {
 /** Fill `{invocation}` in a receiptRecovery template. */
 export function recoveryUri(template: string, invocation: string): string {
   return template.split('{invocation}').join(encodeURIComponent(invocation));
+}
+
+/**
+ * The task id of an answer that hands back a task: the flat handle of the
+ * Tasks extension (`resultType: "task"`, `taskId`), or the nested
+ * `task.taskId` of protocol 2025-11-25. Undefined otherwise.
+ */
+export function taskIdOf(result: unknown): string | undefined {
+  if (!isObject(result)) return undefined;
+  if (result.resultType === 'task' && typeof result.taskId === 'string')
+    return result.taskId;
+  if (isObject(result.task) && typeof result.task.taskId === 'string')
+    return result.task.taskId;
+  return undefined;
+}
+
+/** The task status a task handle carries in its own fields, flat or nested. */
+export function taskStatusOf(result: unknown): unknown {
+  if (!isObject(result)) return undefined;
+  if (result.resultType === 'task') return result.status;
+  return isObject(result.task) ? result.task.status : undefined;
+}
+
+/** An RFC 3339 date-time (section 5.6), as `as_of` must be. */
+export function isRfc3339(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/.test(
+      value
+    ) &&
+    !Number.isNaN(Date.parse(value))
+  );
 }

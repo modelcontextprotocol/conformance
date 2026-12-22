@@ -1,5 +1,5 @@
-# spec_source: modelcontextprotocol/agents-ig PR 31 at 54022d1154abe84f85f48178af0ed9f64af2d873 proposals/0000-amep-evidence-extension.md
-# extracted: 2026-12-18 from the PR head (revision 0.5 plus its clarification).
+# spec_source: modelcontextprotocol/agents-ig PR 31 at e10d343ef21b347cf2380d649a893703fca88d4d proposals/0000-amep-evidence-extension.md
+# extracted: 2026-12-22 from the PR head (revision 0.6).
 #   The proposal is not merged yet. It went to an IG vote on 2026-12-18. When it
 #   merges, re-cite every url to the merge commit, as sep-9998 did for agents-wg#22.
 #
@@ -16,19 +16,24 @@
 #   takes 9997. When the proposal gets a number, rename the file, every check ID
 #   and the scenario name by script. Nothing else in a row depends on it.
 #
-# quoting: every row's `text` is a span of the proposal at 54022d11, matched with
+# quoting: every row's `text` is a span of the proposal at e10d343e, matched with
 #   runs of whitespace treated as equal. Rows that grade a field quote that
 #   field's table row, cells joined by the table's own ` | ` separators.
 #
-# coverage: one server scenario, sep-9997-call-statements, for direct (non-task)
-#   calls. It needs one diagnostic tool on the server under test,
+# coverage: one server scenario, sep-9997-call-statements. It needs one
+#   diagnostic tool on the server under test,
 #   call_statements_conformance_fixture, which takes {outcome, effects}:
-#   outcome is completed, not_executed, failed_after_effects or unknown (the
-#   server cannot tell whether an effect happened), and effects is how many
-#   effects to execute. A server without it reports the rows that need it
-#   untestable, naming the tool.
-#   Composition with Tasks is declared below as excluded rows for now. It needs
-#   a task-running fixture and gets its own scenario in a follow-up.
+#   outcome is completed, not_executed, failed_after_effects, unknown (the
+#   server cannot tell whether an effect happened) or no_basis (a success with
+#   nothing known about its effects), and effects is how many effects to
+#   execute. A server without it reports the rows that need it untestable,
+#   naming the tool; a fixture without no_basis reports that row untestable.
+#   Composition with Tasks, items 5 and 6 (one task per invocation, and the
+#   replay marker), needs two optional tools: call_statements_conformance_task
+#   ({run, ms}, creates a task that executes one effect and completes) and
+#   call_statements_conformance_task_runs ({run}, how many times the task
+#   tool's handler ran). Without the task tool those rows are SKIPPED. The rest
+#   of Composition with Tasks is declared below as excluded rows for now.
 #
 # keys over HTTPS: the proposal types `keys` as an HTTPS URL.
 #   sep-9997-capability-keys-url accepts plain HTTP only for a loopback host
@@ -39,160 +44,183 @@
 #   http://localhost would point its clients at their own machine. Plain HTTP
 #   to any other host fails.
 sep: 9997
-spec_url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#specification
+spec_url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#specification
 requirements:
   # === Capability Negotiation ===
   - check: sep-9997-capability-revision
-    text: '`revision` | string | This document defines `"0.5"`.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#capability-negotiation
+    text: '`revision` | string | This document defines `"0.6"`.'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#capability-negotiation
   - check: sep-9997-capability-keys-url
     text: '`keys` | string (HTTPS URL) | Where the server publishes its key set'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#capability-negotiation
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#capability-negotiation
   - check: sep-9997-capability-receipt-recovery
     text: "`receiptRecovery` | string, optional | URI template under which the server serves each call's statement through `resources/read`"
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#capability-negotiation
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#capability-negotiation
   - check: sep-9997-no-statement-without-wants-receipts
     text: 'A server MUST NOT include statements unless the client advertised `wantsReceipts: true` for the request.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#capability-negotiation
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#capability-negotiation
   # SHOULD NOT, so a WARNING. The client advertises revision "0.0-unknown"
   # with wantsReceipts, and the server should then return no statement.
   - check: sep-9997-unknown-revision-not-enabled
     text: 'A peer that receives a revision it does not know SHOULD NOT enable the extension.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#capability-negotiation
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#capability-negotiation
 
   # === Result Metadata: the Call Statement ===
   - check: sep-9997-statement-present
     text: "For every `tools/call` that carried an invocation identifier, from a client that set `wantsReceipts`, the server MUST return a call statement in the result's `_meta`"
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   - check: sep-9997-statement-invocation
     text: "`invocation` | MUST equal the request's `io.modelcontextprotocol/invocation-id`."
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   # No keyword in the cell, but a checker rejects a statement whose digest does
   # not match (Checking, step 2), so it is graded as a FAILURE. Also graded for a
   # call with no arguments, whose digest is that of {}.
   - check: sep-9997-statement-args-digest
     text: '`args_digest` | Lowercase hex SHA-256 of the RFC 8785 (JCS) form of the `arguments` object exactly as the server received it, before any defaults are applied (`{}` when the request had none).'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   - check: sep-9997-statement-disposition
     text: '`disposition` | `completed`; `not_executed`, when nothing was executed (for example after a validation error or a refusal); or `failed_after_effects`, when the call failed after executing the effects it counts.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   - check: sep-9997-statement-effect-count
     text: '`effect_count` | The number of effects the server executed for this call: `0` when `not_executed`.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   - check: sep-9997-statement-task-absent
     text: '`task` | Present only when the call ran as a task ([Composition with Tasks](#composition-with-tasks)): the task identifier the server assigned. MUST NOT be present otherwise.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   - check: sep-9997-statement-observed-by-and-time
     text: '`observed_by` | An identifier of the server. | | `t` | The time of the statement, in seconds since the epoch.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   - check: sep-9997-honest-not-executed
     text: 'A server MUST NOT sign `not_executed` for a call that executed any effect.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   # Graded on the result and on recovery: no statement is returned with the
   # result, and resources/read at the recovery URI serves none afterwards.
   - check: sep-9997-honest-unknown-no-statement
     text: 'When it cannot tell whether an effect happened (for example after a crash in a downstream system), it MUST NOT return a statement for that call'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+  # Graded with the fixture's no_basis outcome: no statement with the result,
+  # and resources/read at the recovery URI serves none afterwards.
+  - check: sep-9997-no-basis-no-statement
+    text: '`effects_basis` MUST be present on every `completed` statement with `effect_count` 0, and MUST NOT be present on any other statement. Otherwise the outcome is unknown and the server returns no statement'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   # Graded on the parsed statement: numbers in the I-JSON safe range and every
   # string in NFC. Unique member names are excluded below.
   - check: sep-9997-canonical-data
     text: 'Numbers MUST be within the I-JSON safe range (RFC 7493), member names MUST be unique, and identifiers MUST be in Unicode NFC'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
 
   # === Signing ===
   - check: sep-9997-proof-alg-matches-key
     text: "`proof.alg` names it, and it MUST equal the `alg` of the signing key in the server's key set"
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#signing
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#signing
   - check: sep-9997-proof-shape
     text: '`proof.kid` names the key, `proof.v` is `2`, and `proof.sig` is the signature in lowercase hex.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#signing
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#signing
   - check: sep-9997-signing-key-observer
     text: "The signing key's roles MUST include `observer`."
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#signing
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#signing
   # Graded for Ed25519 with node:crypto. An ML-DSA-65 statement is verified when
   # the runtime supports ML-DSA, and reported untestable when it does not.
   - check: sep-9997-signature-verifies
     text: 'Whatever the algorithm, the signature covers the same bytes: `"AMEP-v0.3" 0x00 "call_statement" 0x00` followed by the JCS form of the statement without its `proof` member.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#signing
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#signing
   - check: sep-9997-signing-key-valid-at-t
     text: 'is not revoked, and is inside its `nbf`–`exp` window at `t`'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#checking-a-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#checking-a-statement
 
   # === Key Set ===
   - check: sep-9997-keyset-jwks
     text: "The `keys` URL serves a JWK Set ([RFC 7517 §5](https://www.rfc-editor.org/rfc/rfc7517#section-5)). Each key carries `kid` and `alg`, which declares the key's signature algorithm."
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#key-set
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#key-set
   - check: sep-9997-keyset-members
     text: '`roles` | Array of strings. A key signs call statements only if it includes `observer`. | | `nbf`, `exp` | Seconds since the epoch. The key is valid from `nbf` (inclusive) to `exp` (exclusive). | | `revoked` | Boolean.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#key-set
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#key-set
 
   # === Recovery ===
   # Graded only when receiptRecovery is advertised: read right after the result
   # arrives, so a statement stored only after returning shows up as missing.
   - check: sep-9997-recovery-persisted
     text: "A server MUST persist each call's statement before returning the result, for a retention period it documents"
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#recovery
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#recovery
   - check: sep-9997-recovery-served
     text: 'SHOULD serve it through `resources/read` at the URI it advertised in `receiptRecovery`, with `{invocation}` replaced by the URL-encoded invocation identifier. The resource body is `{"call_statement": {...}}` as JSON.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#recovery
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#recovery
   - check: sep-9997-recovery-not-listed
     text: 'The server MUST NOT list these resources.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#recovery
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#recovery
 
   # === Partial Adoption ===
   - check: sep-9997-core-without-extension
     text: 'If either peer does not advertise the extension, both behave as if it did not exist.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#partial-adoption-and-graceful-degradation
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#partial-adoption-and-graceful-degradation
+
+  # === Composition with Tasks ===
+  # Graded with call_statements_conformance_task: the same invocation id is
+  # sent twice with params.task, and the repeat must name the same task. When
+  # the server has call_statements_conformance_task_runs, the handler must have
+  # run once.
+  - check: sep-9997-task-one-per-invocation
+    text: 'A server MUST treat the invocation identifier as an idempotency key for task creation. A `tools/call` that repeats an invocation identifier the server has already accepted MUST NOT create a second task or execute again'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#composition-with-tasks
+  # Graded on the same two answers: the repeat carries invocation-replay with
+  # replayed true, a status and an RFC 3339 as_of, the handle's own status
+  # equals the marker's, and the answer that created the task has no marker.
+  - check: sep-9997-task-repeat-replay
+    text: 'So the server MUST include in the `_meta` of its answer to a repeat of an accepted invocation identifier the member `io.modelcontextprotocol/invocation-replay`'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#composition-with-tasks
 
   # === Excluded ===
   - text: "A client or gateway that has advertised the extension SHOULD include in a `tools/call` request's `params._meta`:"
     excluded: 'Client obligation; this is a server scenario. The scenario sends a conforming invocation identifier on every call it grades.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#request-metadata
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#request-metadata
   - text: 'A server MUST treat the identifier as a correlation value only and MUST NOT use it for authorization.'
     excluded: 'Server-internal; nothing on the wire shows whether an authorization decision read the identifier.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#request-metadata
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#request-metadata
   - text: 'The statement MUST be produced on the execution path, by the code that performs the call, and stored before the result is returned.'
     excluded: 'Where a statement is minted is not observable on the wire. Storage before return is graded by sep-9997-recovery-persisted when recovery is advertised.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   - text: 'member names MUST be unique'
     excluded: 'The harness sees the statement after JSON parsing, which keeps one of two duplicate members, so a duplicate cannot be observed.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#result-metadata-the-call-statement
   - text: 'A client MUST NOT treat it as one, and SHOULD record why the check failed.'
     excluded: 'Client obligation; this is a server scenario.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#checking-a-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#checking-a-statement
   - text: 'The client MUST NOT read the statement as describing the call it sent, and SHOULD keep the statement and record the mismatch as evidence that the arguments were changed in transit, rather than discard it.'
     excluded: 'Client obligation; this is a server scenario.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#checking-a-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#checking-a-statement
   - text: 'the checker SHOULD record the reason as an unsupported algorithm'
     excluded: 'Checker obligation; this is a server scenario.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#checking-a-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#checking-a-statement
   - text: "Statements are audit data: clients SHOULD NOT place them in the model's context."
     excluded: 'Host obligation; not observable from a server scenario.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#checking-a-statement
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#checking-a-statement
   - text: "the client MUST treat the call's outcome as **not established**. It MUST NOT read the absence as evidence that the call did not run, nor as evidence that it did."
     excluded: 'Client obligation; this is a server scenario.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#recovery
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#recovery
   - text: 'a client SHOULD NOT automatically retry a call whose effects it considers high-impact.'
     excluded: 'Client obligation; this is a server scenario.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#recovery
-  - text: 'A client MUST fetch the key set over HTTPS.'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#recovery
+  - text: 'A client MUST fetch the key set over HTTPS, with one exception for local development and testing.'
     excluded: 'Client obligation. The server side, keys being an HTTPS URL, is graded by sep-9997-capability-keys-url.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#key-set
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#key-set
   - text: 'A malformed statement MUST NOT cause the tool call to fail. The client ignores it and SHOULD log the problem.'
     excluded: 'Client obligation; this is a server scenario.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#partial-adoption-and-graceful-degradation
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#partial-adoption-and-graceful-degradation
   - text: 'The statement names the invocation identifier of the original `tools/call` request in `invocation`, and the task identifier in `task`.'
-    excluded: 'Composition with Tasks: needs a task-running fixture. Deferred to a follow-up scenario, sep-9997-call-statements-tasks.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#composition-with-tasks
+    excluded: 'Composition with Tasks: needs a task-running fixture. Not graded yet: the task rows above cover items 5 and 6 only.'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#composition-with-tasks
   - text: 'The response that creates the task carries no statement.'
-    excluded: 'Composition with Tasks: deferred to sep-9997-call-statements-tasks.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#composition-with-tasks
-  - text: 'A server MUST treat the invocation identifier as an idempotency key for task creation.'
-    excluded: 'Composition with Tasks: deferred to sep-9997-call-statements-tasks.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#composition-with-tasks
+    excluded: 'Composition with Tasks: not graded yet; the task rows above cover items 5 and 6 only.'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#composition-with-tasks
   - text: 'A repeat whose `args_digest` differs MUST be rejected.'
-    excluded: 'Composition with Tasks: deferred to sep-9997-call-statements-tasks.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#composition-with-tasks
+    excluded: 'Composition with Tasks: not graded yet; the task rows above cover items 5 and 6 only.'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#composition-with-tasks
   - text: "It stays recoverable through `resources/read` for the server's documented retention period, even after the task has expired and the Tasks extension no longer returns it."
-    excluded: 'Composition with Tasks, and needs a task to expire during the run. Deferred to sep-9997-call-statements-tasks.'
-    url: https://github.com/stafordtituss/agents-ig/blob/54022d1154abe84f85f48178af0ed9f64af2d873/proposals/0000-amep-evidence-extension.md#composition-with-tasks
+    excluded: 'Composition with Tasks, and needs a task to expire during the run. Not graded yet.'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#composition-with-tasks
+  - text: 'A client MUST NOT treat a reported status as current beyond its `as_of`.'
+    excluded: 'Client obligation; this is a server scenario.'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#composition-with-tasks
+  - text: 'A client MUST read the answer to a repeat that carries no `invocation-replay` member, as a server written before this rule sends it, as a status of unknown age.'
+    excluded: 'Client obligation; this is a server scenario.'
+    url: https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#composition-with-tasks

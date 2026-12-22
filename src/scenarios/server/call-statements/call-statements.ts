@@ -1,6 +1,6 @@
 /**
  * Call statements extension (`io.modelcontextprotocol/call-statements`,
- * agents-ig PR 31, revision 0.5): one signed statement per `tools/call`.
+ * agents-ig PR 31, revision 0.6): one signed statement per `tools/call`.
  *
  * One scenario, many checks (AGENTS.md). Each check ID has a verbatim quote of
  * the proposal in src/seps/sep-9997.yaml; 9997 is a placeholder number.
@@ -15,10 +15,22 @@
  *     tool error result
  *   - `unknown`: return a tool error result in a state where the server cannot
  *     tell whether an effect happened
+ *   - `no_basis`: return a normal result without recording effects or
+ *     affirming it had none, so the server cannot know whether it had any
  *
  * Called with no arguments it behaves as `{ outcome: "completed", effects: 1 }`.
  * The effects need not be real: a counter is enough. A server without the tool
- * reports the rows that need it untestable, naming the tool (issue #248).
+ * reports the rows that need it untestable, naming the tool (issue #248). A
+ * fixture without the `no_basis` outcome reports that row untestable.
+ *
+ * Composition with Tasks needs a second, optional tool,
+ * `call_statements_conformance_task`, taking `{ run, ms }`: called with
+ * `params.task` (and the Tasks extension advertised), it creates a task that
+ * executes one effect and completes after `ms` milliseconds. A third,
+ * `call_statements_conformance_task_runs`, taking `{ run }`, answers
+ * `{"run": ..., "runs": n}` as text: how many times the task tool's handler
+ * ran for that `run`. Without the task tool the task rows are SKIPPED;
+ * without the runs tool, whether the handler ran again is not graded.
  *
  * An undeclared extension SKIPs every row: the extension is optional.
  */
@@ -35,17 +47,24 @@ import {
   CALL_STATEMENTS_REVISION,
   CALL_STATEMENT_KEY,
   DISPOSITIONS,
+  FIXTURE_TASK_RUNS_TOOL,
+  FIXTURE_TASK_TOOL,
   FIXTURE_TOOL,
   INVOCATION_ID_KEY,
+  INVOCATION_REPLAY_KEY,
+  TASKS_EXTENSION_ID,
   argsDigest,
   canonicalProblems,
   csCheck,
   isKeysUrl,
   isObject,
+  isRfc3339,
   jcs,
   newInvocationId,
   recoveryUri,
   sectionRef,
+  taskIdOf,
+  taskStatusOf,
   verifyStatement
 } from './helpers';
 
@@ -64,6 +83,7 @@ const IDS = {
   observedByAndTime: 'sep-9997-statement-observed-by-and-time',
   honestNotExecuted: 'sep-9997-honest-not-executed',
   honestUnknown: 'sep-9997-honest-unknown-no-statement',
+  noBasis: 'sep-9997-no-basis-no-statement',
   canonical: 'sep-9997-canonical-data',
   algMatches: 'sep-9997-proof-alg-matches-key',
   proofShape: 'sep-9997-proof-shape',
@@ -75,7 +95,9 @@ const IDS = {
   persisted: 'sep-9997-recovery-persisted',
   served: 'sep-9997-recovery-served',
   notListed: 'sep-9997-recovery-not-listed',
-  coreWithout: 'sep-9997-core-without-extension'
+  coreWithout: 'sep-9997-core-without-extension',
+  taskOnePerInvocation: 'sep-9997-task-one-per-invocation',
+  taskReplay: 'sep-9997-task-repeat-replay'
 } as const;
 
 /** Section anchor and severity per check, as the yaml declares them. */
@@ -127,6 +149,10 @@ const META: Record<
     anchor: 'result-metadata-the-call-statement',
     severity: 'FAILURE'
   },
+  [IDS.noBasis]: {
+    anchor: 'result-metadata-the-call-statement',
+    severity: 'FAILURE'
+  },
   [IDS.canonical]: {
     anchor: 'result-metadata-the-call-statement',
     severity: 'FAILURE'
@@ -144,11 +170,16 @@ const META: Record<
   [IDS.coreWithout]: {
     anchor: 'partial-adoption-and-graceful-degradation',
     severity: 'FAILURE'
-  }
+  },
+  [IDS.taskOnePerInvocation]: {
+    anchor: 'composition-with-tasks',
+    severity: 'FAILURE'
+  },
+  [IDS.taskReplay]: { anchor: 'composition-with-tasks', severity: 'FAILURE' }
 };
 
 const DESCRIPTIONS: Record<string, string> = {
-  [IDS.revision]: 'The server settings carry revision "0.5" as a string.',
+  [IDS.revision]: 'The server settings carry revision "0.6" as a string.',
   [IDS.keysUrl]:
     'The server settings carry keys, an HTTPS URL (plain HTTP accepted for a loopback host).',
   [IDS.recoveryType]:
@@ -175,6 +206,8 @@ const DESCRIPTIONS: Record<string, string> = {
     'A server MUST NOT sign not_executed for a call that executed an effect.',
   [IDS.honestUnknown]:
     'A server that cannot tell whether an effect happened MUST NOT return a statement.',
+  [IDS.noBasis]:
+    'A successful call whose effects were neither declared, affirmed nor ledger-observed gets no statement, and recovery serves none.',
   [IDS.canonical]:
     'Statement numbers are in the I-JSON safe range and strings are in NFC.',
   [IDS.algMatches]:
@@ -195,7 +228,11 @@ const DESCRIPTIONS: Record<string, string> = {
     'The statement is served through resources/read at the receiptRecovery URI as {"call_statement": ...}.',
   [IDS.notListed]: 'resources/list does not list statement resources.',
   [IDS.coreWithout]:
-    'A client that does not advertise the extension calls tools as if it did not exist.'
+    'A client that does not advertise the extension calls tools as if it did not exist.',
+  [IDS.taskOnePerInvocation]:
+    'A repeat of an accepted invocation id that created a task returns that task and does not execute again.',
+  [IDS.taskReplay]:
+    'The answer to a repeat carries invocation-replay {replayed: true, status, as_of (RFC 3339)}, matching the handle; the answer that creates the task does not.'
 };
 
 type Outcome = 'completed' | 'not_executed' | 'failed_after_effects';
@@ -269,9 +306,10 @@ async function callTool(
   conn: Connection,
   name: string,
   args: Record<string, unknown> | undefined,
-  invocation: string | undefined
+  invocation: string | undefined,
+  extra: Record<string, unknown> = {}
 ): Promise<{ result?: Record<string, unknown>; error?: string }> {
-  const params: Record<string, unknown> = { name };
+  const params: Record<string, unknown> = { name, ...extra };
   if (args !== undefined) params.arguments = args;
   if (invocation !== undefined)
     params._meta = { [INVOCATION_ID_KEY]: invocation };
@@ -312,6 +350,190 @@ async function listAll(
   return out;
 }
 
+/**
+ * Reads the recovery URI for an invocation. Returns the URI when a statement
+ * was served there, undefined when none was (an error is the expected answer).
+ */
+async function recoveredStatementUri(
+  conn: Connection,
+  template: string,
+  invocation: string
+): Promise<string | undefined> {
+  const uri = recoveryUri(template, invocation);
+  try {
+    const r = await conn.request<Record<string, unknown>>('resources/read', {
+      uri
+    });
+    const contents = Array.isArray(r.contents) ? r.contents : [];
+    const text = isObject(contents[0]) ? contents[0].text : undefined;
+    let body: unknown;
+    try {
+      body = typeof text === 'string' ? JSON.parse(text) : undefined;
+    } catch {
+      body = undefined;
+    }
+    return isObject(body) && body.call_statement !== undefined
+      ? uri
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Composition with Tasks, items 5 and 6: a repeat of an invocation id that
+ * created a task returns that task, executes nothing again, and is marked as
+ * a replay naming the status it reports.
+ */
+async function gradeTaskRepeat(
+  ctx: RunContext,
+  tools: Record<string, unknown>[]
+): Promise<ConformanceCheck[]> {
+  const ids = [IDS.taskOnePerInvocation, IDS.taskReplay];
+  if (!tools.some((t) => t.name === FIXTURE_TASK_TOOL)) {
+    const reason = `the server under test has no ${FIXTURE_TASK_TOOL} tool; Composition with Tasks is optional.`;
+    return ids.map((id) => skipped(id, reason));
+  }
+  const countsRuns = tools.some((t) => t.name === FIXTURE_TASK_RUNS_TOOL);
+  const checks: ConformanceCheck[] = [];
+  const conn = await ctx.connect({
+    capabilities: {
+      extensions: {
+        [CALL_STATEMENTS_EXTENSION_ID]: {
+          revision: CALL_STATEMENTS_REVISION,
+          wantsReceipts: true
+        },
+        [TASKS_EXTENSION_ID]: {}
+      }
+    }
+  });
+  try {
+    const invocation = newInvocationId();
+    const args = { run: invocation, ms: 0 };
+    // params.task asks for a task on protocol 2025-11-25; from 2026-07-28 the
+    // server decides, for a client that advertised the Tasks extension.
+    const asTask = { task: { ttl: 60000 } };
+    const first = await callTool(
+      conn,
+      FIXTURE_TASK_TOOL,
+      args,
+      invocation,
+      asTask
+    );
+    const taskId = taskIdOf(first.result);
+    if (taskId === undefined) {
+      const reason = first.error
+        ? `the task tool failed: ${first.error}`
+        : 'the task tool answered without creating a task';
+      return ids.map((id) => untestable(id, reason));
+    }
+    // Give the task time to finish, so a server that reads its task store
+    // can report the current status.
+    await new Promise((r) => setTimeout(r, 200));
+    const again = await callTool(
+      conn,
+      FIXTURE_TASK_TOOL,
+      args,
+      invocation,
+      asTask
+    );
+
+    const once: string[] = [];
+    let runs: unknown;
+    if (again.error) {
+      once.push(`the repeat failed: ${again.error}`);
+    } else {
+      const st = statementOf(again.result);
+      const answered = taskIdOf(again.result) ?? st?.task;
+      if (answered !== taskId)
+        once.push(
+          `the repeat answered with task ${JSON.stringify(answered)}, not ${taskId}`
+        );
+    }
+    if (countsRuns) {
+      const r = await callTool(
+        conn,
+        FIXTURE_TASK_RUNS_TOOL,
+        { run: invocation },
+        undefined
+      );
+      const content = Array.isArray(r.result?.content) ? r.result.content : [];
+      const text = isObject(content[0]) ? content[0].text : undefined;
+      try {
+        const body: unknown =
+          typeof text === 'string' ? JSON.parse(text) : undefined;
+        runs = isObject(body) ? body.runs : undefined;
+      } catch {
+        runs = undefined;
+      }
+      if (runs !== 1)
+        once.push(
+          `the task tool's handler ran ${JSON.stringify(runs)} time(s) for one invocation id`
+        );
+    }
+    checks.push(
+      check(IDS.taskOnePerInvocation, once.length === 0, once.join('; '), {
+        taskId,
+        handlerRuns: countsRuns
+          ? runs
+          : `not observable: no ${FIXTURE_TASK_RUNS_TOOL} tool`
+      })
+    );
+
+    if (again.error || !again.result) {
+      checks.push(
+        untestable(
+          IDS.taskReplay,
+          `the repeat failed: ${again.error ?? 'no result'}`
+        )
+      );
+    } else {
+      const problems: string[] = [];
+      const firstMeta = isObject(first.result?._meta) ? first.result._meta : {};
+      if (INVOCATION_REPLAY_KEY in firstMeta)
+        problems.push(
+          'the answer that created the task carries invocation-replay'
+        );
+      const meta = isObject(again.result._meta) ? again.result._meta : {};
+      const marker = meta[INVOCATION_REPLAY_KEY];
+      if (!isObject(marker)) {
+        problems.push(
+          `the answer to the repeat has no ${INVOCATION_REPLAY_KEY} member`
+        );
+      } else {
+        if (marker.replayed !== true)
+          problems.push(
+            `replayed is ${JSON.stringify(marker.replayed)}, expected true`
+          );
+        if (typeof marker.status !== 'string' || !marker.status)
+          problems.push(
+            `status is ${JSON.stringify(marker.status)}, not a task status`
+          );
+        if (!isRfc3339(marker.as_of))
+          problems.push(
+            `as_of is ${JSON.stringify(marker.as_of)}, not an RFC 3339 time`
+          );
+        const own = taskStatusOf(again.result);
+        if (own !== undefined && own !== marker.status)
+          problems.push(
+            `the handle's own status is ${JSON.stringify(own)}, but invocation-replay reports ${JSON.stringify(marker.status)}`
+          );
+      }
+      checks.push(
+        check(
+          IDS.taskReplay,
+          problems.length === 0,
+          problems.join('; '),
+          isObject(marker) ? { marker } : undefined
+        )
+      );
+    }
+  } finally {
+    await conn.close();
+  }
+  return checks;
+}
+
 function optedIn(revision: string) {
   return {
     capabilities: {
@@ -325,11 +547,11 @@ function optedIn(revision: string) {
 export class CallStatementsScenario implements ClientScenario {
   name = 'sep-9997-call-statements';
   readonly source = { extensionId: CALL_STATEMENTS_EXTENSION_ID } as const;
-  description = `Call statements extension (agents-ig#31, revision 0.5): a server that opts in returns one signed statement per tools/call.
+  description = `Call statements extension (agents-ig#31, revision 0.6): a server that opts in returns one signed statement per tools/call.
 
-**Needs** the diagnostic tool \`${FIXTURE_TOOL}\` taking \`{ outcome, effects }\` (outcome: completed, not_executed, failed_after_effects or unknown). Without it, the statement rows are reported untestable.
+**Needs** the diagnostic tool \`${FIXTURE_TOOL}\` taking \`{ outcome, effects }\` (outcome: completed, not_executed, failed_after_effects, unknown or no_basis). Without it, the statement rows are reported untestable. **Optionally** \`${FIXTURE_TASK_TOOL}\` (\`{ run, ms }\`, creates a task) and \`${FIXTURE_TASK_RUNS_TOOL}\` (\`{ run }\`, counts the task tool's runs); without the task tool, the task rows are SKIPPED.
 
-**Grades** the server settings, the statement fields and dispositions (including no statement when the outcome is unknown), the signature against the server's JWK Set, recovery through \`resources/read\`, and that a client that does not opt in sees no statements. Requirement quotes: src/seps/sep-9997.yaml (9997 is a placeholder number).
+**Grades** the server settings, the statement fields and dispositions (including no statement when the outcome is unknown, or when a successful call's effects are not known), the signature against the server's JWK Set, recovery through \`resources/read\`, a repeat of a task-creating invocation (same task, run once, marked as a replay), and that a client that does not opt in sees no statements. Requirement quotes: src/seps/sep-9997.yaml (9997 is a placeholder number).
 
 An undeclared extension SKIPs every row: the extension is optional.`;
 
@@ -449,6 +671,7 @@ An undeclared extension SKIPs every row: the extension is optional.`;
 
       // === The fixture tool ===
       const tools = await listAll(conn, 'tools/list', 'tools');
+      checks.push(...(await gradeTaskRepeat(ctx, tools)));
       const hasFixture = tools.some((t) => t.name === FIXTURE_TOOL);
       const fixtureIds = [
         IDS.noWants,
@@ -462,6 +685,7 @@ An undeclared extension SKIPs every row: the extension is optional.`;
         IDS.observedByAndTime,
         IDS.honestNotExecuted,
         IDS.honestUnknown,
+        IDS.noBasis,
         IDS.canonical,
         IDS.algMatches,
         IDS.proofShape,
@@ -750,28 +974,10 @@ An undeclared extension SKIPs every row: the extension is optional.`;
       // The unknown call: no statement with the result, and none recovered
       // afterwards (a recovered statement would manufacture an outcome from
       // the absence of an error).
-      let recoveredForUnknown: string | undefined;
-      if (template !== undefined && !unknownCall.statement) {
-        const uri = recoveryUri(template, unknownCall.invocation);
-        try {
-          const r = await conn.request<Record<string, unknown>>(
-            'resources/read',
-            { uri }
-          );
-          const contents = Array.isArray(r.contents) ? r.contents : [];
-          const text = isObject(contents[0]) ? contents[0].text : undefined;
-          let body: unknown;
-          try {
-            body = typeof text === 'string' ? JSON.parse(text) : undefined;
-          } catch {
-            body = undefined;
-          }
-          if (isObject(body) && body.call_statement !== undefined)
-            recoveredForUnknown = uri;
-        } catch {
-          // an error is the expected answer: nothing to recover
-        }
-      }
+      const recoveredForUnknown =
+        template !== undefined && !unknownCall.statement
+          ? await recoveredStatementUri(conn, template, unknownCall.invocation)
+          : undefined;
       checks.push(
         check(
           IDS.honestUnknown,
@@ -781,6 +987,39 @@ An undeclared extension SKIPs every row: the extension is optional.`;
             : `resources/read ${recoveredForUnknown} served a statement for a call whose outcome the server could not tell`
         )
       );
+
+      // A successful call with nothing known about its effects: no statement
+      // with the result, and none recovered afterwards.
+      const noBasisInvocation = newInvocationId();
+      const nb = await callTool(
+        conn,
+        FIXTURE_TOOL,
+        { outcome: 'no_basis' },
+        noBasisInvocation
+      );
+      if (nb.error || !nb.result || nb.result.isError === true) {
+        checks.push(
+          untestable(
+            IDS.noBasis,
+            `the fixture did not run outcome no_basis (${nb.error ?? 'tool error result'}); fixtures written before revision 0.6 lack it`
+          )
+        );
+      } else {
+        const st = statementOf(nb.result);
+        const recovered =
+          !st && template !== undefined
+            ? await recoveredStatementUri(conn, template, noBasisInvocation)
+            : undefined;
+        checks.push(
+          check(
+            IDS.noBasis,
+            !st && recovered === undefined,
+            st
+              ? `a statement was returned (${String(st.disposition)}, effect_count ${String(st.effect_count)}${st.effects_basis !== undefined ? `, effects_basis ${String(st.effects_basis)}` : ''}) for a successful call whose effects the server could not know`
+              : `resources/read ${recovered} served a statement for a successful call whose effects the server could not know`
+          )
+        );
+      }
       if (template === undefined) {
         const reason = 'receiptRecovery not advertised (optional).';
         checks.push(skipped(IDS.served, reason));
