@@ -70,7 +70,8 @@ import {
   PromptsGetSimpleScenario,
   PromptsGetWithArgsScenario,
   PromptsGetEmbeddedResourceScenario,
-  PromptsGetWithImageScenario
+  PromptsGetWithImageScenario,
+  PromptsGetErrorsScenario
 } from './server/prompts';
 
 import { DNSRebindingProtectionScenario } from './server/dns-rebinding';
@@ -230,6 +231,7 @@ const allClientScenariosList: ClientScenario[] = [
   new PromptsGetWithArgsScenario(),
   new PromptsGetEmbeddedResourceScenario(),
   new PromptsGetWithImageScenario(),
+  new PromptsGetErrorsScenario(),
 
   // Security scenarios
   new DNSRebindingProtectionScenario(),
