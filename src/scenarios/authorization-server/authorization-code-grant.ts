@@ -10,6 +10,7 @@ import { request } from 'undici';
 import { createHash, randomBytes } from 'crypto';
 import { AuthorizationServerOptions } from '../../schemas';
 import { SpecReferences } from '../authorization-server/auth/spec-references';
+import { untestableCheck } from '../untestable';
 
 const REDIRECT_URI_ORIGIN = 'http://127.0.0.1';
 const REDIRECT_URI_PATH = '/callback';
@@ -58,7 +59,9 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
 - HTTP response status code of token response MUST be 200 OK
 - Content-Type header of token response MUST be application/json
 - Cache-Control header of token response MUST be no-store
-- Token response MUST return a JSON response including access_token and token_type`;
+- Token response MUST return a JSON response including access_token and token_type
+- For a public client, a refresh response MUST carry a new refresh token (refresh token rotation)
+- For a public client, the previous refresh token MUST be refused after rotation`;
 
   async run(
     options: AuthorizationServerOptions,
@@ -137,12 +140,19 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
           return [this.failureCheck(errors.join(', '))];
         }
 
+        const refreshChecks = await this.checkRefreshTokenRotation(
+          metadata,
+          options,
+          tokenResponse.body
+        );
+
         return [
           this.successCheck({
             authorizationRequest,
             authorizationResponseUrl,
             body: redactTokens(tokenResponse.body)
-          })
+          }),
+          ...refreshChecks
         ];
       } finally {
         callback.close();
@@ -296,6 +306,191 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
 
     const body = await response.body.json();
     return { body, headers: response.headers };
+  }
+
+  /**
+   * Refresh token rotation (MCP Authorization, "Token Theft"): for public
+   * clients the authorization server MUST rotate refresh tokens as described
+   * in OAuth 2.1 Section 4.3.1.
+   */
+  private async checkRefreshTokenRotation(
+    metadata: any,
+    options: AuthorizationServerOptions,
+    tokenBody: any
+  ): Promise<ConformanceCheck[]> {
+    // The MUST is in the specification from 2025-06-18 on.
+    const source = { introducedIn: '2025-06-18' } as const;
+    const specReferences = [
+      SpecReferences.MCP_AUTH_TOKEN_THEFT,
+      SpecReferences.OAUTH_2_1_REFRESH_TOKEN_ROTATION
+    ];
+    const rotationCheck = {
+      id: 'refresh-token-rotation',
+      name: 'RefreshTokenRotation',
+      description:
+        'Authorization server issues a new refresh token with the refresh response for a public client',
+      source,
+      specReferences
+    };
+    const reuseCheck = {
+      id: 'refresh-token-reuse-rejected',
+      name: 'RefreshTokenReuseRejected',
+      description:
+        'Authorization server refuses the previous refresh token after rotation for a public client',
+      source,
+      specReferences
+    };
+
+    const firstRefreshToken = tokenBody?.refresh_token;
+    const notApplicable = options.clientSecret
+      ? 'Not applicable: refresh token rotation is required for public clients only, and a client secret was supplied'
+      : typeof firstRefreshToken !== 'string'
+        ? 'Not applicable: the authorization server did not issue a refresh token'
+        : undefined;
+    if (notApplicable !== undefined) {
+      const timestamp = new Date().toISOString();
+      return [
+        {
+          ...rotationCheck,
+          status: 'SKIPPED',
+          timestamp,
+          errorMessage: notApplicable
+        },
+        {
+          ...reuseCheck,
+          status: 'SKIPPED',
+          timestamp,
+          errorMessage: notApplicable
+        }
+      ];
+    }
+
+    // 1. Redeem the refresh token: the response must carry a different one.
+    const refreshed = await this.requestRefresh(
+      metadata,
+      options,
+      firstRefreshToken
+    );
+    const secondRefreshToken = refreshed.body?.refresh_token;
+
+    let rotationError: string | undefined;
+    if (refreshed.statusCode !== 200) {
+      rotationError = `Refresh token request was refused: status ${refreshed.statusCode}${
+        refreshed.body?.error ? `, error ${refreshed.body.error}` : ''
+      }`;
+    } else if (typeof secondRefreshToken !== 'string') {
+      rotationError = 'Refresh response does not include a new refresh token';
+    } else if (secondRefreshToken === firstRefreshToken) {
+      rotationError =
+        'Refresh response returned the same refresh token that was presented';
+    }
+
+    const rotation: ConformanceCheck = {
+      ...rotationCheck,
+      status: rotationError === undefined ? 'SUCCESS' : 'FAILURE',
+      timestamp: new Date().toISOString(),
+      ...(rotationError === undefined ? {} : { errorMessage: rotationError }),
+      details: {
+        statusCode: refreshed.statusCode,
+        body: redactTokens(refreshed.body ?? {})
+      }
+    };
+
+    // 2. Present the first refresh token again: it must now be refused.
+    // Without a rotation there is no "previous" token to present.
+    if (rotationError !== undefined) {
+      return [
+        rotation,
+        {
+          ...untestableCheck(
+            reuseCheck.id,
+            reuseCheck.name,
+            reuseCheck.description,
+            'the authorization server did not rotate the refresh token, so there is no previous refresh token to present',
+            specReferences
+          ),
+          source
+        }
+      ];
+    }
+
+    const reused = await this.requestRefresh(
+      metadata,
+      options,
+      firstRefreshToken
+    );
+    const refused =
+      reused.statusCode >= 400 &&
+      reused.statusCode < 500 &&
+      typeof reused.body?.access_token !== 'string';
+
+    const reuse: ConformanceCheck = {
+      ...reuseCheck,
+      status: refused ? 'SUCCESS' : 'FAILURE',
+      timestamp: new Date().toISOString(),
+      ...(refused
+        ? {}
+        : {
+            errorMessage: `Previous refresh token was not refused after rotation: status ${reused.statusCode}`
+          }),
+      details: {
+        statusCode: reused.statusCode,
+        body: redactTokens(reused.body ?? {})
+      }
+    };
+
+    return [rotation, reuse];
+  }
+
+  /**
+   * Send a refresh token request as a public client. Unlike requestToken this
+   * does not throw on an error status: a refusal is an expected outcome.
+   */
+  private async requestRefresh(
+    metadata: any,
+    options: AuthorizationServerOptions,
+    refreshToken: string
+  ): Promise<{ statusCode: number; body: any }> {
+    try {
+      return await this.sendRefresh(metadata, options, refreshToken);
+    } catch (error) {
+      return {
+        statusCode: 0,
+        body: {
+          error: `request failed: ${error instanceof Error ? error.message : String(error)}`
+        }
+      };
+    }
+  }
+
+  private async sendRefresh(
+    metadata: any,
+    options: AuthorizationServerOptions,
+    refreshToken: string
+  ): Promise<{ statusCode: number; body: any }> {
+    const params = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      client_id: options.clientId!
+    });
+    if (options.resource) {
+      params.set('resource', options.resource);
+    }
+
+    const response = await request(metadata.token_endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: params.toString()
+    });
+
+    let body: any;
+    try {
+      body = await response.body.json();
+    } catch {
+      // An error response is not guaranteed to be JSON.
+      body = undefined;
+    }
+    return { statusCode: response.statusCode, body };
   }
 
   private validateTokenResponse(
