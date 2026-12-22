@@ -2,13 +2,17 @@ import { describe, it, expect } from 'vitest';
 import { testScenarioContext } from '../../mock-server/testing';
 import { InitializeScenario } from './initialize';
 
-async function rpc(serverUrl: string, method: string, params?: object) {
+async function rpcResponse(serverUrl: string, method: string, params?: object) {
   const response = await fetch(serverUrl, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
   });
-  return (await response.json()).result;
+  return response.json();
+}
+
+async function rpc(serverUrl: string, method: string, params?: object) {
+  return (await rpcResponse(serverUrl, method, params)).result;
 }
 
 const initialize = async (serverUrl: string, protocolVersion: string) =>
@@ -67,6 +71,43 @@ describe('initialize scenario version negotiation', () => {
       expect(check?.errorMessage).toContain(
         'Version mismatch: expected 2025-11-25, got bogus'
       );
+    } finally {
+      await scenario.stop();
+    }
+  });
+});
+
+describe('initialize scenario missing prerequisite and unknown methods', () => {
+  it('emits a single FAILURE check when the client never sends initialize', async () => {
+    const scenario = new InitializeScenario();
+    await scenario.start(testScenarioContext());
+    try {
+      const first = scenario.getChecks();
+      expect(first).toHaveLength(1);
+      expect(first[0]).toMatchObject({
+        id: 'mcp-client-initialization',
+        status: 'FAILURE',
+        details: { untestable: true }
+      });
+
+      // Repeated calls must not accumulate duplicate checks.
+      expect(scenario.getChecks()).toHaveLength(1);
+    } finally {
+      await scenario.stop();
+    }
+  });
+
+  it('returns -32601 for unknown methods and {} for ping', async () => {
+    const scenario = new InitializeScenario();
+    const { serverUrl } = await scenario.start(testScenarioContext());
+    try {
+      const discover = await rpcResponse(serverUrl, 'server/discover');
+      expect(discover.result).toBeUndefined();
+      expect(discover.error?.code).toBe(-32601);
+
+      const ping = await rpcResponse(serverUrl, 'ping');
+      expect(ping.error).toBeUndefined();
+      expect(ping.result).toEqual({});
     } finally {
       await scenario.stop();
     }
