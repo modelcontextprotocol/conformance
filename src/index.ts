@@ -19,24 +19,22 @@ import {
 import {
   listScenarios,
   listClientScenarios,
-  listActiveClientScenarios,
-  listPendingClientScenarios,
-  listAuthScenarios,
-  listMetadataScenarios,
-  listCoreScenarios,
-  listExtensionScenarios,
-  listBackcompatScenarios,
-  listDraftScenarios,
-  listDraftClientScenarios,
   listScenariosForSpec,
   listClientScenariosForSpec,
   getScenarioSpecVersions,
   listClientScenariosForAuthorizationServer,
   listClientScenariosForAuthorizationServerForSpec,
-  resolveSpecVersion
+  resolveSpecVersion,
+  selectForDefaultRun,
+  clientCommandSuites,
+  listSuite
 } from './scenarios';
 import type { SpecVersion } from './scenarios';
-import { ConformanceCheck } from './types';
+import {
+  ConformanceCheck,
+  DATED_SPEC_VERSIONS,
+  LATEST_SPEC_VERSION
+} from './types';
 import {
   AuthorizationServerOptionsSchema,
   ClientOptionsSchema,
@@ -83,7 +81,7 @@ function resolveRequirements(
   // failure this flag exists to prevent.
   if (revision === '') {
     console.error(
-      '--requirements needs a revision, such as 2026-07-28. Run `conformance list` to see which are available.'
+      `--requirements needs a revision, such as ${LATEST_SPEC_VERSION}. Run \`conformance list\` to see which are available.`
     );
     process.exit(1);
   }
@@ -186,6 +184,44 @@ function requiredScenariosOrExit(
   }
 }
 
+const SPEC_VERSION_HELP =
+  `Target a spec revision: a dated release (${DATED_SPEC_VERSIONS.join(', ')}) ` +
+  'or "draft" for the unreleased revision after the latest. Selects the scenarios ' +
+  'applicable at that revision and the wire version they run at';
+
+// `client` / `server` only: the other commands do not narrow a bare run.
+const SUITE_SPEC_VERSION_HELP =
+  `${SPEC_VERSION_HELP}. Without it a suite run targets the latest release ` +
+  `(${LATEST_SPEC_VERSION}) only: the suite's scenarios that apply there, plus extension scenarios`;
+
+/** Plan a suite run that names no --spec-version, or exit if it needs one. */
+function defaultRunOrExit(
+  scenarios: string[],
+  command: 'client' | 'server',
+  selection: string
+): { scenarios: string[]; specVersion?: SpecVersion } {
+  try {
+    return selectForDefaultRun(scenarios, command, selection);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
+/**
+ * The draft suites hold scenarios for requirements newer than the latest
+ * release. Right after a release they are empty (everything that was "draft"
+ * shipped and got retagged), which is worth one line so a CI job that still
+ * passes `--suite draft` is not silently testing nothing.
+ */
+function noteIfDraftSuiteEmpty(suite: string, scenarios: string[]): void {
+  if (suite !== 'draft' || scenarios.length > 0) return;
+  console.error(
+    `Note: the draft suite is empty — no scenario targets a requirement newer than ${LATEST_SPEC_VERSION} yet. ` +
+      `Scenarios that used to live here shipped with ${LATEST_SPEC_VERSION} and now run in the default suite.`
+  );
+}
+
 function filterScenariosBySpecVersion(
   allScenarios: string[],
   version: SpecVersion,
@@ -228,17 +264,14 @@ program
     'Path to YAML file listing expected failures (baseline)'
   )
   .option('-o, --output-dir <path>', 'Save results to this directory')
-  .option(
-    '--spec-version <version>',
-    'Filter scenarios by spec version (cumulative for date versions)'
-  )
+  .option('--spec-version <version>', SUITE_SPEC_VERSION_HELP)
   .option(
     '--force',
     'Run a scenario even if it is not applicable at the requested --spec-version'
   )
   .option(
     '--requirements <revision>',
-    'Run exactly the scenarios a spec revision requires, frozen at its release (e.g. 2026-07-28). Replaces --suite and --spec-version'
+    `Run exactly the scenarios a spec revision requires, frozen at its release (e.g. ${LATEST_SPEC_VERSION}). Replaces --suite and --spec-version`
   )
   .option('--verbose', 'Show verbose output')
   .action(async (options, cmd) => {
@@ -271,20 +304,11 @@ program
           process.exit(1);
         }
 
-        const suites: Record<string, () => string[]> = {
-          all: listScenarios,
-          core: listCoreScenarios,
-          extensions: listExtensionScenarios,
-          backcompat: listBackcompatScenarios,
-          auth: listAuthScenarios,
-          metadata: listMetadataScenarios,
-          draft: listDraftScenarios,
-          'sep-835': () =>
-            listAuthScenarios().filter((name) => name.startsWith('auth/scope-'))
-        };
+        const suites = clientCommandSuites;
 
         let scenarios: string[];
         let selection: string;
+        let runSpecVersion = specVersionFilter;
         if (requirements) {
           scenarios = requiredScenariosOrExit(
             listScenarios(),
@@ -303,14 +327,21 @@ program
           }
 
           scenarios = suites[suiteName]();
+          noteIfDraftSuiteEmpty(suiteName, scenarios);
+          selection = `${suiteName} suite`;
           if (specVersionFilter) {
             scenarios = filterScenariosBySpecVersion(
               scenarios,
               specVersionFilter,
               'client'
             );
+          } else {
+            ({ scenarios, specVersion: runSpecVersion } = defaultRunOrExit(
+              scenarios,
+              'client',
+              selection
+            ));
           }
-          selection = `${suiteName} suite`;
         }
         console.log(
           `Running ${selection} (${scenarios.length} scenarios) in parallel...\n`
@@ -327,7 +358,7 @@ program
                   scenarioName,
                   timeout,
                   outputDir,
-                  specVersionFilter,
+                  runSpecVersion,
                   // a requirement set decides membership, so its choice outranks a
                   // scenario's own applicability window at the pinned revision
                   options.force || Boolean(requirements)
@@ -543,17 +574,14 @@ program
     'Path to YAML file listing expected failures (baseline)'
   )
   .option('-o, --output-dir <path>', 'Save results to this directory')
-  .option(
-    '--spec-version <version>',
-    'Filter scenarios by spec version (cumulative for date versions)'
-  )
+  .option('--spec-version <version>', SUITE_SPEC_VERSION_HELP)
   .option(
     '--force',
     'Run a scenario even if it is not applicable at the requested --spec-version'
   )
   .option(
     '--requirements <revision>',
-    'Run exactly the scenarios a spec revision requires, frozen at its release (e.g. 2026-07-28). Replaces --suite and --spec-version'
+    `Run exactly the scenarios a spec revision requires, frozen at its release (e.g. ${LATEST_SPEC_VERSION}). Replaces --suite and --spec-version`
   )
   .option('--timeout <ms>', 'Per-scenario timeout in milliseconds', '30000')
   .option('--verbose', 'Show verbose output (JSON instead of pretty print)')
@@ -633,29 +661,32 @@ program
             'server'
           );
           selection = `requirements ${requirements.revision}`;
-        } else if (suite === 'all') {
-          scenarios = listClientScenarios();
-        } else if (suite === 'active' || suite === 'core') {
-          // 'core' is an alias for 'active' - tier 1 requirements
-          scenarios = listActiveClientScenarios();
-        } else if (suite === 'pending') {
-          scenarios = listPendingClientScenarios();
-        } else if (suite === 'draft') {
-          // Scenarios targeting the in-progress draft spec; excluded from
-          // 'active' until the draft is published as a dated release.
-          scenarios = listDraftClientScenarios();
         } else {
-          console.error(`Unknown suite: ${suite}`);
-          console.error('Available suites: active, all, core, draft, pending');
-          process.exit(1);
+          const listed = listSuite('server', suite);
+          if (!listed) {
+            console.error(`Unknown suite: ${suite}`);
+            console.error(
+              'Available suites: active, all, core, draft, pending'
+            );
+            process.exit(1);
+          }
+          scenarios = listed;
+          noteIfDraftSuiteEmpty(suite, scenarios);
         }
 
+        let runSpecVersion = specVersionFilter;
         if (specVersionFilter && !requirements) {
           scenarios = filterScenariosBySpecVersion(
             scenarios,
             specVersionFilter,
             'server'
           );
+        } else if (!requirements) {
+          ({ scenarios, specVersion: runSpecVersion } = defaultRunOrExit(
+            scenarios,
+            'server',
+            selection
+          ));
         }
 
         console.log(
@@ -675,7 +706,7 @@ program
                 validated.url,
                 scenarioName,
                 outputDir,
-                specVersionFilter,
+                runSpecVersion,
                 // a requirement set decides membership, so its choice outranks a
                 // scenario's own applicability window at the pinned revision
                 Boolean(requirements),
@@ -778,10 +809,7 @@ program
     3000
   )
   .option('-o, --output-dir <path>', 'Save results to this directory')
-  .option(
-    '--spec-version <version>',
-    'Filter scenarios by spec version (cumulative for date versions)'
-  )
+  .option('--spec-version <version>', SPEC_VERSION_HELP)
   .option('--verbose', 'Show verbose output (JSON instead of pretty print)')
   .action(async (options) => {
     try {
@@ -938,10 +966,7 @@ program
   .option('--client', 'List client scenarios')
   .option('--server', 'List server scenarios')
   .option('--authorization', 'List authorization server scenarios')
-  .option(
-    '--spec-version <version>',
-    'Filter scenarios by spec version (cumulative for date versions)'
-  )
+  .option('--spec-version <version>', SPEC_VERSION_HELP)
   .option(
     '--requirements <revision>',
     'List exactly what a spec revision requires, frozen at its release'
