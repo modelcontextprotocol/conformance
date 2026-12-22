@@ -9,6 +9,14 @@ export const SpecReferences: { [key: string]: SpecReference } = {
     id: 'OAUTH-2.1-authorization-code-grant',
     url: 'https://www.ietf.org/archive/id/draft-ietf-oauth-v2-1-13.html#section-4.1'
   },
+  MCP_AUTH_TOKEN_THEFT: {
+    id: 'MCP-Authorization-token-theft',
+    url: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations#token-theft'
+  },
+  OAUTH_2_1_REFRESH_TOKEN_ROTATION: {
+    id: 'OAUTH-2.1-refresh-token-rotation',
+    url: 'https://www.ietf.org/archive/id/draft-ietf-oauth-v2-1-13.html#section-4.3.1'
+  },
   // DPoP (SEP-1932 / RFC 9449) — authorization-server concerns.
   SEP_1932_DPOP: {
     id: 'SEP-1932-DPoP',

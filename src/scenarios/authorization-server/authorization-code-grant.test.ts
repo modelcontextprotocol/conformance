@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AuthorizationCodeGrantScenario } from './authorization-code-grant.js';
 import { request } from 'undici';
 import { startCallbackServer } from '../authorization-server/auth/helpers/createCallbackServer';
+import type { ConformanceCheck } from '../../types';
 
 vi.mock('undici', () => ({
   request: vi.fn()
@@ -78,6 +79,9 @@ function mockTokenResponse(body: Record<string, unknown>) {
   } as any);
 }
 
+const statusOf = (checks: ConformanceCheck[], id: string) =>
+  checks.find((c) => c.id === id)?.status;
+
 describe('AuthorizationCodeGrantScenario', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -100,7 +104,9 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
+    expect(checks).toHaveLength(3);
+    expect(statusOf(checks, 'refresh-token-rotation')).toBe('SKIPPED');
+    expect(statusOf(checks, 'refresh-token-reuse-rejected')).toBe('SKIPPED');
 
     const check = checks[0];
 
@@ -425,5 +431,182 @@ describe('AuthorizationCodeGrantScenario', () => {
     const check = checks[0];
 
     expect(check.status).toBe('SKIPPED');
+  });
+});
+
+describe('AuthorizationCodeGrantScenario — refresh token rotation', () => {
+  // A public client: no client secret, and the AS allows the "none" method.
+  const PUBLIC_OPTIONS = { url: SERVER_URL, clientId: 'client', port: 3000 };
+  const PUBLIC_DETAILS = {
+    'authorization-server-metadata-endpoint': {
+      body: { ...METADATA, token_endpoint_auth_methods_supported: ['none'] }
+    }
+  };
+
+  const tokenEndpointResponse = (
+    statusCode: number,
+    body: Record<string, unknown>
+  ) =>
+    ({
+      statusCode,
+      headers: {
+        'content-type': 'application/json',
+        'cache-control': 'no-store'
+      },
+      body: { json: async () => body }
+    }) as any;
+
+  // Queue the token endpoint responses in the order the scenario asks for
+  // them: code exchange, refresh, refresh with the previous token.
+  async function runWith(
+    ...responses: ReturnType<typeof tokenEndpointResponse>[]
+  ): Promise<ConformanceCheck[]> {
+    const scenario = new AuthorizationCodeGrantScenario();
+    mockCallbackServer(
+      scenario,
+      (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
+    );
+    for (const response of responses) {
+      mockedRequest.mockResolvedValueOnce(response);
+    }
+    return scenario.run(PUBLIC_OPTIONS, PUBLIC_DETAILS);
+  }
+
+  const CODE_EXCHANGE = tokenEndpointResponse(200, {
+    access_token: 'access-token-1',
+    refresh_token: 'refresh-token-1',
+    token_type: 'Bearer'
+  });
+  const ROTATED = tokenEndpointResponse(200, {
+    access_token: 'access-token-2',
+    refresh_token: 'refresh-token-2',
+    token_type: 'Bearer'
+  });
+  const REFUSED = tokenEndpointResponse(400, { error: 'invalid_grant' });
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('returns SUCCESS for both checks when the AS rotates and refuses the previous token', async () => {
+    const checks = await runWith(CODE_EXCHANGE, ROTATED, REFUSED);
+
+    expect(statusOf(checks, 'authorization-code-grant')).toBe('SUCCESS');
+    expect(statusOf(checks, 'refresh-token-rotation')).toBe('SUCCESS');
+    expect(statusOf(checks, 'refresh-token-reuse-rejected')).toBe('SUCCESS');
+
+    // Request 2 redeems the issued refresh token as a public client;
+    // request 3 presents that same, now previous, token again.
+    const refresh = new URLSearchParams(
+      mockedRequest.mock.calls[1][1]?.body as string
+    );
+    expect(refresh.get('grant_type')).toBe('refresh_token');
+    expect(refresh.get('refresh_token')).toBe('refresh-token-1');
+    expect(refresh.get('client_id')).toBe('client');
+    expect(refresh.has('client_secret')).toBe(false);
+
+    const reuse = new URLSearchParams(
+      mockedRequest.mock.calls[2][1]?.body as string
+    );
+    expect(reuse.get('refresh_token')).toBe('refresh-token-1');
+  });
+
+  it('does not leak refresh tokens into check details', async () => {
+    const checks = await runWith(CODE_EXCHANGE, ROTATED, REFUSED);
+
+    expect(JSON.stringify(checks)).not.toContain('refresh-token-1');
+    expect(JSON.stringify(checks)).not.toContain('refresh-token-2');
+  });
+
+  it('returns FAILURE for rotation when the refresh response repeats the same refresh token', async () => {
+    const checks = await runWith(
+      CODE_EXCHANGE,
+      tokenEndpointResponse(200, {
+        access_token: 'access-token-2',
+        refresh_token: 'refresh-token-1',
+        token_type: 'Bearer'
+      })
+    );
+
+    const rotation = checks.find((c) => c.id === 'refresh-token-rotation');
+    expect(rotation?.status).toBe('FAILURE');
+    expect(rotation?.errorMessage).toContain('same refresh token');
+
+    const reuse = checks.find((c) => c.id === 'refresh-token-reuse-rejected');
+    expect(reuse?.status).toBe('FAILURE');
+    expect(reuse?.details).toMatchObject({ untestable: true });
+    expect(mockedRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns FAILURE for rotation when the refresh response carries no refresh token', async () => {
+    const checks = await runWith(
+      CODE_EXCHANGE,
+      tokenEndpointResponse(200, {
+        access_token: 'access-token-2',
+        token_type: 'Bearer'
+      })
+    );
+
+    const rotation = checks.find((c) => c.id === 'refresh-token-rotation');
+    expect(rotation?.status).toBe('FAILURE');
+    expect(rotation?.errorMessage).toContain('does not include');
+  });
+
+  it('returns FAILURE for rotation when the refresh request is refused', async () => {
+    const checks = await runWith(CODE_EXCHANGE, REFUSED);
+
+    const rotation = checks.find((c) => c.id === 'refresh-token-rotation');
+    expect(rotation?.status).toBe('FAILURE');
+    expect(rotation?.errorMessage).toContain('status 400');
+    expect(rotation?.errorMessage).toContain('invalid_grant');
+  });
+
+  it('keeps the grant check SUCCESS when the refresh request itself fails', async () => {
+    const scenario = new AuthorizationCodeGrantScenario();
+    mockCallbackServer(
+      scenario,
+      (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
+    );
+    mockedRequest.mockResolvedValueOnce(CODE_EXCHANGE);
+    mockedRequest.mockRejectedValueOnce(new Error('socket hang up'));
+
+    const checks = await scenario.run(PUBLIC_OPTIONS, PUBLIC_DETAILS);
+
+    expect(statusOf(checks, 'authorization-code-grant')).toBe('SUCCESS');
+    const rotation = checks.find((c) => c.id === 'refresh-token-rotation');
+    expect(rotation?.status).toBe('FAILURE');
+    expect(rotation?.errorMessage).toContain('socket hang up');
+  });
+
+  it('returns FAILURE for reuse when the previous refresh token is still accepted', async () => {
+    const checks = await runWith(
+      CODE_EXCHANGE,
+      ROTATED,
+      tokenEndpointResponse(200, {
+        access_token: 'access-token-3',
+        refresh_token: 'refresh-token-3',
+        token_type: 'Bearer'
+      })
+    );
+
+    expect(statusOf(checks, 'refresh-token-rotation')).toBe('SUCCESS');
+
+    const reuse = checks.find((c) => c.id === 'refresh-token-reuse-rejected');
+    expect(reuse?.status).toBe('FAILURE');
+    expect(reuse?.errorMessage).toContain('status 200');
+  });
+
+  it('returns SKIPPED for both checks when the AS issues no refresh token', async () => {
+    const checks = await runWith(
+      tokenEndpointResponse(200, {
+        access_token: 'access-token-1',
+        token_type: 'Bearer'
+      })
+    );
+
+    expect(statusOf(checks, 'authorization-code-grant')).toBe('SUCCESS');
+    expect(statusOf(checks, 'refresh-token-rotation')).toBe('SKIPPED');
+    expect(statusOf(checks, 'refresh-token-reuse-rejected')).toBe('SKIPPED');
+    expect(mockedRequest).toHaveBeenCalledTimes(1);
   });
 });
