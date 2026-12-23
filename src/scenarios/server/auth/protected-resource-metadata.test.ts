@@ -13,7 +13,11 @@ import {
   REQUEST_TIMEOUT_MS,
   wellKnownUrls
 } from './prm';
-import type { ConformanceCheck } from '../../../types';
+import {
+  DRAFT_PROTOCOL_VERSION,
+  type ConformanceCheck,
+  type SpecVersion
+} from '../../../types';
 
 const FIXTURE = path.join(
   process.cwd(),
@@ -81,7 +85,7 @@ function stopServer(proc: ChildProcess | null): Promise<void> {
 
 async function runAgainst(
   breakMode: string,
-  specVersion?: '2025-06-18' | '2025-11-25' | '2026-07-28'
+  specVersion?: SpecVersion
 ): Promise<ConformanceCheck[]> {
   const port = await freePort();
   const proc = await startServer(port, { PRM_BREAK: breakMode });
@@ -140,13 +144,13 @@ function expectOnlyFailing(
 
 describe('auth/protected-resource-metadata', () => {
   describe('compliant fixture', () => {
-    it('passes every check at the latest dated version', async () => {
-      expectAllPass(await runAgainst('none'));
-    }, 40000);
-
-    it('passes every check at the draft version', async () => {
-      expectAllPass(await runAgainst('none', '2026-07-28'));
-    }, 40000);
+    it.each(['2025-11-25', '2026-07-28', 'draft'] as const)(
+      'passes every check at %s',
+      async (specVersion) => {
+        expectAllPass(await runAgainst('none', specVersion));
+      },
+      40000
+    );
 
     it('passes every check at 2025-06-18, scope check skipped', async () => {
       const checks = await runAgainst('none', '2025-06-18');
@@ -541,6 +545,77 @@ describe('zero-valued parameters', () => {
       expect(check.details, id).toMatchObject({ untestable: true });
     }
   });
+});
+
+describe('unauthenticated probe', () => {
+  interface Recorded {
+    method: string | undefined;
+    protocolVersion: string | string[] | undefined;
+    body: { method?: string; params?: Record<string, unknown> };
+  }
+
+  let server: Server;
+  let url: string;
+  let recorded: Recorded[];
+
+  beforeAll(async () => {
+    server = createHttpServer(async (req, res) => {
+      let text = '';
+      for await (const chunk of req) text += chunk;
+      recorded.push({
+        method: req.method,
+        protocolVersion: req.headers['mcp-protocol-version'],
+        body: text ? JSON.parse(text) : {}
+      });
+      // A 2xx that opens a session, so the DELETE clean-up is recorded too.
+      res.writeHead(200, { 'mcp-session-id': 's1' }).end();
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve)
+    );
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    url = `http://127.0.0.1:${port}/mcp`;
+  });
+
+  beforeEach(() => {
+    recorded = [];
+  });
+
+  afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+  async function requestsAt(specVersion: SpecVersion): Promise<Recorded[]> {
+    await new ProtectedResourceMetadataScenario().run(
+      testContext(url, specVersion)
+    );
+    return recorded;
+  }
+
+  it('sends initialize at a stateful version', async () => {
+    const [probe] = await requestsAt('2025-11-25');
+    expect(probe.protocolVersion).toBe('2025-11-25');
+    expect(probe.body.method).toBe('initialize');
+    expect(probe.body.params?.protocolVersion).toBe('2025-11-25');
+  });
+
+  it.each([
+    ['2026-07-28', '2026-07-28'],
+    ['draft', DRAFT_PROTOCOL_VERSION]
+  ] as const)(
+    'sends server/discover at %s with the wire version %s',
+    async (specVersion, wireVersion) => {
+      const requests = await requestsAt(specVersion);
+      const [probe] = requests;
+      expect(probe.body.method).toBe('server/discover');
+      expect(probe.body.params?._meta).toMatchObject({
+        'io.modelcontextprotocol/protocolVersion': wireVersion
+      });
+      expect(requests.map((r) => [r.method, r.protocolVersion])).toEqual([
+        ['POST', wireVersion],
+        ['DELETE', wireVersion]
+      ]);
+    }
+  );
 });
 
 describe('prm helpers', () => {

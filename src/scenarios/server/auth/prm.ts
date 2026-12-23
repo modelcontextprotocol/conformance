@@ -9,8 +9,12 @@
  */
 
 import { request } from 'undici';
-import { DRAFT_PROTOCOL_VERSION } from '../../../types';
-import { buildStandardHeaders, withRequestMeta } from '../../../connection';
+import { protocolVersionFor, type SpecVersion } from '../../../types';
+import {
+  buildStandardHeaders,
+  isStateless,
+  withRequestMeta
+} from '../../../connection';
 
 export const WELL_KNOWN_PRM_PATH = '/.well-known/oauth-protected-resource';
 
@@ -63,13 +67,13 @@ async function withDeadline<T>(
   }
 }
 
-function probeBody(specVersion: string): {
+function probeBody(specVersion: SpecVersion): {
   jsonrpc: '2.0';
   id: number;
   method: string;
   params: Record<string, unknown>;
 } {
-  if (specVersion === DRAFT_PROTOCOL_VERSION) {
+  if (isStateless({ specVersion })) {
     return {
       jsonrpc: '2.0',
       id: 1,
@@ -82,7 +86,7 @@ function probeBody(specVersion: string): {
     id: 1,
     method: 'initialize',
     params: {
-      protocolVersion: specVersion,
+      protocolVersion: protocolVersionFor(specVersion),
       capabilities: {},
       clientInfo: { name: 'conformance-prm-test', version: '1.0.0' }
     }
@@ -103,7 +107,7 @@ export function singleHeader(
  */
 export async function probeUnauthenticated(
   serverUrl: string,
-  specVersion: string,
+  specVersion: SpecVersion,
   options: RequestOptions = {}
 ): Promise<UnauthenticatedProbe> {
   const probe = probeBody(specVersion);
@@ -112,7 +116,7 @@ export async function probeUnauthenticated(
     const response = await request(serverUrl, {
       method: 'POST',
       headers: buildStandardHeaders(probe.method, probe.params, {
-        headers: { 'MCP-Protocol-Version': specVersion }
+        headers: { 'MCP-Protocol-Version': protocolVersionFor(specVersion) }
       }),
       body: JSON.stringify(probe),
       signal

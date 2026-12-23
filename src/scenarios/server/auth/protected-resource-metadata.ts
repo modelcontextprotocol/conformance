@@ -10,7 +10,9 @@
 import {
   ClientScenario,
   ConformanceCheck,
-  type SpecReference
+  protocolVersionFor,
+  type SpecReference,
+  type SpecVersion
 } from '../../../types';
 import type { RunContext } from '../../../connection';
 import { terminateSessionRaw } from '../../../connection/sdk-client';
@@ -189,7 +191,7 @@ function describeMiss(attempt: MetadataAttempt): string {
 
 function gradeDiscovery(
   discovery: MetadataDiscovery,
-  specVersion: string
+  specVersion: SpecVersion
 ): ConformanceCheck {
   const { challengeUrl, found, attempts } = discovery;
   const details = {
@@ -347,7 +349,7 @@ function gradeNoEmptyParameters(
 
 function gradeScope(
   probe: UnauthenticatedProbe,
-  specVersion: string
+  specVersion: SpecVersion
 ): ConformanceCheck {
   const details = { wwwAuthenticate: probe.wwwAuthenticate ?? null };
   // The SHOULD first appears in 2025-11-25 ("Scope Selection Strategy");
@@ -410,7 +412,11 @@ The harness sends one unauthenticated request to the MCP endpoint, then looks fo
     }
     if (probe.sessionId !== undefined) {
       // The probe was accepted and opened a session; do not leave it behind.
-      await terminateSessionRaw(serverUrl, probe.sessionId, specVersion);
+      await terminateSessionRaw(
+        serverUrl,
+        probe.sessionId,
+        protocolVersionFor(specVersion)
+      );
     }
 
     if (probe.statusCode >= 200 && probe.statusCode < 300) {
