@@ -115,6 +115,23 @@ describe('Stateless Server Scenario Negative Tests', () => {
     }
   });
 
+  test('Closes every subscriptions/listen request it opens', async () => {
+    const mockUrl = mockFetchTarget(() => undefined);
+    const mockFetch = global.fetch;
+    const signals: AbortSignal[] = [];
+    global.fetch = async (url, init) => {
+      if (JSON.parse(init!.body as string).method === 'subscriptions/listen') {
+        signals.push(init!.signal!);
+      }
+      return mockFetch(url, init);
+    };
+
+    await new ServerStatelessScenario().run(testContext(mockUrl));
+
+    expect(signals.length).toBeGreaterThan(0);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
   test('Fails validation if missing required fields in _meta are allowed to pass', async () => {
     // This bad server completely ignores missing params/_meta fields and returns a fake success result
     const mockUrl = mockFetchTarget((reqBody) => {

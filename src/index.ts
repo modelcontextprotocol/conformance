@@ -1066,4 +1066,10 @@ program
     }
   });
 
-program.parse();
+program.parseAsync().then(() => {
+  // The commands set process.exitCode and let Node exit on its own. If
+  // something still holds the event loop, such as a request to a stalled server
+  // that --timeout left pending, end the process. unref() keeps this timer from
+  // delaying a normal exit.
+  setTimeout(() => process.exit(), 1000).unref();
+});
