@@ -275,6 +275,9 @@ export class ServerStatelessScenario implements ClientScenario {
           }
         } finally {
           reader.releaseLock();
+          // The server holds the stream open, so close it from this side.
+          // Otherwise the connection keeps the process alive after the run.
+          controller.abort();
         }
 
         clearTimeout(timeoutId);

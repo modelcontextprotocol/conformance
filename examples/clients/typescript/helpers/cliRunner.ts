@@ -19,10 +19,14 @@ export function runAsCli(
     console.error(`Usage: ${usage}`);
     process.exit(1);
   }
+  // Set the exit code and let Node exit on its own. A forced process.exit()
+  // here aborts with a libuv assertion on Windows (nodejs/node#56645).
   clientFn(serverUrl)
-    .then(() => process.exit(0))
+    .then(() => {
+      process.exitCode = 0;
+    })
     .catch((err) => {
       console.error(err);
-      process.exit(1);
+      process.exitCode = 1;
     });
 }
