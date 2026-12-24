@@ -6,6 +6,19 @@ import {
 } from './auth/test_helpers/testClient';
 import { getHandler } from '../../../examples/clients/typescript/everything-client';
 import { getScenario } from '../index';
+import { DRAFT_SPEC_VERSION } from '../../types';
+import {
+  createLanguageFixtureClient,
+  driveLanguageFixture,
+  type LanguageFixtureClient
+} from '../../../examples/clients/typescript/sep-2792-fixture';
+import { LanguageNegotiationClientScenario } from './language-negotiation';
+import {
+  DISTINCT_MALFORMED_PREFERENCE,
+  DISTINCT_PREFERENCE,
+  EXACT_PREFERENCE,
+  MALFORMED_PREFERENCE
+} from '../language-negotiation-contract';
 import {
   DECLARED_CHECK_IDS,
   RequestMetadataScenario
@@ -14,6 +27,139 @@ import {
 // request-metadata is a 2026-07-28 scenario; drive it at that revision so the
 // mock advertises (and the clients below send) the matching wire version.
 const STATELESS = '2026-07-28' as const;
+
+describe('language-negotiation-client', () => {
+  async function run(
+    adapt: (
+      client: LanguageFixtureClient,
+      serverUrl: string
+    ) => LanguageFixtureClient = (client) => client
+  ) {
+    const scenario = new LanguageNegotiationClientScenario();
+    const { serverUrl } = await scenario.start(
+      testScenarioContext(DRAFT_SPEC_VERSION)
+    );
+    try {
+      await driveLanguageFixture(
+        adapt(createLanguageFixtureClient(serverUrl), serverUrl)
+      );
+      return scenario.getChecks();
+    } finally {
+      await scenario.stop();
+    }
+  }
+
+  test('passes exact mirroring, controlled disclosure and the cache-key sequence', async () => {
+    const checks = await run();
+    expect(checks.filter(({ status }) => status !== 'SUCCESS')).toEqual([]);
+  });
+
+  test('allows a fresh fetch for a malformed preference even with caching enabled', async () => {
+    const checks = await run((client, serverUrl) => ({
+      ...client,
+      listTitle: (preference) =>
+        preference === MALFORMED_PREFERENCE
+          ? createLanguageFixtureClient(serverUrl).listTitle(preference)
+          : client.listTitle(preference)
+    }));
+    expect(
+      checks.find(({ id }) => id === 'sep-2792-client-language-cache-key')
+    ).toMatchObject({ status: 'SUCCESS' });
+  });
+
+  test('fails a client that reuses a list result for a different preference selecting the same language', async () => {
+    const checks = await run((client) => ({
+      ...client,
+      listTitle: (preference) =>
+        client.listTitle(
+          preference === DISTINCT_PREFERENCE ? EXACT_PREFERENCE : preference
+        )
+    }));
+    expect(
+      checks.find(({ id }) => id === 'sep-2792-client-language-cache-key')
+    ).toMatchObject({
+      status: 'FAILURE',
+      details: {
+        listPreferences: [
+          EXACT_PREFERENCE,
+          'fr',
+          MALFORMED_PREFERENCE,
+          DISTINCT_MALFORMED_PREFERENCE,
+          undefined
+        ]
+      }
+    });
+  });
+
+  test('fails a client that collapses distinct malformed cache keys into omission', async () => {
+    const checks = await run((client) => {
+      let defaultTitle: string | undefined;
+      return {
+        ...client,
+        async listTitle(preference) {
+          if (
+            preference === undefined ||
+            preference === MALFORMED_PREFERENCE ||
+            preference === DISTINCT_MALFORMED_PREFERENCE
+          ) {
+            return (defaultTitle ??= await client.listTitle(preference));
+          }
+          return client.listTitle(preference);
+        }
+      };
+    });
+    expect(
+      checks.find(({ id }) => id === 'sep-2792-client-language-cache-key')
+    ).toMatchObject({
+      status: 'FAILURE',
+      details: {
+        listPreferences: [
+          EXACT_PREFERENCE,
+          DISTINCT_PREFERENCE,
+          'fr',
+          MALFORMED_PREFERENCE
+        ]
+      }
+    });
+  });
+
+  test.each(['invalidMetadata', 'missingMetadata'] as const)(
+    'fails a client that assigns a language in the %s response',
+    async (badPhase) => {
+      const checks = await run((client) => ({
+        ...client,
+        async probe(phase, preference) {
+          const outcome = await client.probe(phase, preference);
+          return phase === badPhase ? 'accepted' : outcome;
+        }
+      }));
+      expect(
+        checks.find(
+          ({ id }) => id === 'sep-2792-client-tolerates-language-metadata'
+        )
+      ).toMatchObject({
+        status: 'FAILURE',
+        details: { outcomes: { [badPhase]: 'accepted' } }
+      });
+    }
+  );
+
+  test('fails a client that authors an out-of-range quality value', async () => {
+    const checks = await run((client) => ({
+      ...client,
+      probe: (phase, preference) =>
+        client.probe(
+          phase,
+          phase === 'coarse' ? MALFORMED_PREFERENCE : preference
+        )
+    }));
+    expect(
+      checks.find(
+        ({ id }) => id === 'sep-2792-client-request-preference-grammar'
+      )
+    ).toMatchObject({ status: 'FAILURE' });
+  });
+});
 
 // A bad client that does not send _meta
 async function badClient(serverUrl: string) {

@@ -42,6 +42,7 @@ import {
 import { ConformanceOAuthProvider } from './helpers/ConformanceOAuthProvider.js';
 import { runClient as issValidationClient } from './auth-test-iss-validation.js';
 import { runClient as dpopClient } from './auth-test-dpop.js';
+import { runLanguageNegotiationFixture } from './sep-2792-fixture.js';
 import { logger } from './helpers/logger.js';
 import {
   connectMcp,
@@ -335,6 +336,7 @@ async function runRequestMetadataClient(serverUrl: string): Promise<void> {
 
 // Register the scenario handler
 registerScenario('request-metadata', runRequestMetadataClient);
+registerScenario('language-negotiation-client', runLanguageNegotiationFixture);
 
 // ============================================================================
 // Auth scenarios - well-behaved client

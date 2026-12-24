@@ -55,6 +55,41 @@ npm start
 
 The server will start on `http://localhost:3000` (or the port specified in `PORT` environment variable).
 
+## SEP-2792 draft fixture
+
+Start the everything-server and point the scenario at its dedicated fixture endpoint:
+
+```bash
+node dist/index.js server --url http://localhost:3000/sep-2792/mcp --scenario language-negotiation-server --spec-version draft
+```
+
+For another server implementation, use English (`en`) as the default and also
+serve `fr` and `de`. The [fixture strings and tool names](../../../src/scenarios/language-negotiation-contract.ts)
+are shared with the scenario. Serve cacheable JSON `tools/list` responses,
+accepting a canonical preference even without `Accept-Language`. If the
+header is absent and the shared cache cannot see the preference, make the
+localized response private.
+
+`deploy_release` with `environment: "production"` and a progress token must
+send progress and a form elicitation under `inputRequests.approval` (boolean
+`approve`) over the request's SSE stream. A stream-wide `Content-Language`
+header is optional; if sent, it must agree with the per-message language
+reports. `sep_2792_document` returns the text
+`edition:<language>` for an explicit `language` argument; `sep_2792_error`
+returns a JSON-RPC error with localized `error.data.detail` and canonical
+language metadata. The error code and top-level message stay unchanged.
+
+The client counterpart runs with `client --scenario language-negotiation-client
+--spec-version draft`. Its [fixture driver](../../clients/typescript/sep-2792-fixture.ts)
+defines the request sequence and the follow-up report for observable cache and
+response-language outcomes. The cache sequence includes distinct malformed
+preference strings and omission; caching is optional, but every cache hit must
+match the exact supplied preference. Report `accepted-without-language` for a
+usable result with no interpreted language, including if only the header is
+present or agreeing mirrors contain malformed values. Reject conflicts before
+interpreting language metadata. An implicit HTTP `Accept-Language: *` is allowed
+on omission.
+
 ## Endpoints
 
 ### MCP Endpoint

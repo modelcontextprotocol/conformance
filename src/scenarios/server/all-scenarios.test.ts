@@ -151,9 +151,11 @@ describe('Server Scenarios', () => {
     const targetSpecVersion =
       specVersion ?? defaultSpecVersionFor(scenario.source);
 
-    const checks = await scenario.run(
-      testContext(serverUrl, targetSpecVersion)
-    );
+    const url =
+      scenarioName === 'language-negotiation-server'
+        ? new URL('/sep-2792/mcp', serverUrl).href
+        : serverUrl;
+    const checks = await scenario.run(testContext(url, targetSpecVersion));
 
     // Verify checks were returned
     expect(checks.length).toBeGreaterThan(0);

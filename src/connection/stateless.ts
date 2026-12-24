@@ -179,7 +179,11 @@ function parseSseLineInto(events: unknown[], rawLine: string): void {
  * events were parsed, with `body` set to the last response-shaped event.
  */
 export async function readSseJsonRpcResponse(
-  res: Response,
+  res: {
+    body:
+      | Response['body']
+      | import('node:stream/web').ReadableStream<Uint8Array>;
+  },
   requestId: number | string | null
 ): Promise<{ events: unknown[]; body?: JsonRpcResponse }> {
   const events: unknown[] = [];
