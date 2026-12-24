@@ -395,7 +395,67 @@ export class HttpHeaderValidationScenario implements ClientScenario {
       );
 
       if (toolsResult.tools && toolsResult.tools.length > 0) {
-        const toolName = toolsResult.tools[0].name;
+        // A top-level required list cannot describe conditional requirements
+        // such as the everything server's contact schema. Prefer a simple
+        // schema so argument validation does not mask the header verdict.
+        const tool =
+          toolsResult.tools.find(
+            ({ inputSchema }) =>
+              inputSchema &&
+              typeof inputSchema === 'object' &&
+              ![
+                'allOf',
+                'anyOf',
+                'oneOf',
+                'if',
+                'not',
+                '$ref',
+                'dependentRequired',
+                'dependentSchemas'
+              ].some((key) => key in inputSchema)
+          ) ?? toolsResult.tools[0];
+        const toolName = tool.name;
+        const inputSchema = tool.inputSchema as
+          | {
+              properties?: Record<
+                string,
+                { type?: string; enum?: unknown[]; const?: unknown }
+              >;
+              required?: string[];
+            }
+          | undefined;
+        const defaultArgs: Record<string, string | number | boolean> = {};
+        for (const paramName of inputSchema?.required ?? []) {
+          const property = inputSchema?.properties?.[paramName];
+          if (!property) continue;
+          if (property.const !== undefined) {
+            if (
+              typeof property.const === 'string' ||
+              typeof property.const === 'number' ||
+              typeof property.const === 'boolean'
+            ) {
+              defaultArgs[paramName] = property.const;
+            }
+          } else if (property.enum?.length) {
+            const first = property.enum[0];
+            if (
+              typeof first === 'string' ||
+              typeof first === 'number' ||
+              typeof first === 'boolean'
+            ) {
+              defaultArgs[paramName] = first;
+            }
+          } else if (
+            property.type === 'number' ||
+            property.type === 'integer'
+          ) {
+            defaultArgs[paramName] = 0;
+          } else if (property.type === 'boolean') {
+            defaultArgs[paramName] = false;
+          } else if (property.type === 'string') {
+            defaultArgs[paramName] = 'test-default';
+          }
+        }
 
         await this.testCase(
           checks,
@@ -410,7 +470,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
             jsonrpc: '2.0',
             id: 0,
             method: 'tools/call',
-            params: { name: toolName, arguments: {} }
+            params: { name: toolName, arguments: defaultArgs }
           },
           { 'Mcp-Method': 'tools/call', 'Mcp-Name': 'wrong_tool_name' },
           SPEC_REFERENCE,
@@ -432,7 +492,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
             jsonrpc: '2.0',
             id: 0,
             method: 'tools/call',
-            params: { name: toolName, arguments: {} }
+            params: { name: toolName, arguments: defaultArgs }
           },
           {
             'Mcp-Method': 'tools/call',
@@ -461,7 +521,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
             jsonrpc: '2.0',
             id: 0,
             method: 'tools/call',
-            params: { name: toolName, arguments: {} }
+            params: { name: toolName, arguments: defaultArgs }
           },
           { 'Mcp-Method': 'tools/call' },
           SPEC_REFERENCE,
