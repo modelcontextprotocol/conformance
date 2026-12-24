@@ -22,6 +22,19 @@ export interface LanguageFixtureClient {
   report(observations: Record<string, unknown>): Promise<void>;
 }
 
+export function fixtureResponseLanguage(result: unknown): string | undefined {
+  const rawLanguage = metadata(result, CONTENT_LANGUAGE);
+  if (typeof rawLanguage !== 'string') return undefined;
+  // The fixture uses ordinary BCP 47 tags, or an invalid value to ignore.
+  try {
+    Intl.getCanonicalLocales(rawLanguage.split(',').map((tag) => tag.trim()));
+    return rawLanguage;
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return undefined;
+  }
+}
+
 export async function driveLanguageFixture(peer: LanguageFixtureClient) {
   const listTitles = [];
   for (const preference of CACHE_PREFERENCES) {
@@ -90,12 +103,14 @@ export function createLanguageFixtureClient(
         `Language fixture ${method} failed: HTTP ${response.statusCode}`
       );
     }
-    const canonical = metadata(result, CONTENT_LANGUAGE);
+    const rawLanguage = metadata(result, CONTENT_LANGUAGE);
     const header = response.headersDistinct['content-language']?.join(', ');
     return {
       result,
       agrees:
-        header === undefined || canonical === undefined || header === canonical
+        header === undefined ||
+        typeof rawLanguage !== 'string' ||
+        header === rawLanguage
     };
   };
   return {
@@ -116,7 +131,7 @@ export function createLanguageFixtureClient(
       return title;
     },
     async probe(phase, preference) {
-      const { agrees } = await request(
+      const { agrees, result } = await request(
         'tools/call',
         {
           name: RESPONSE_TOOL,
@@ -124,7 +139,10 @@ export function createLanguageFixtureClient(
         },
         preference
       );
-      return agrees ? 'accepted' : 'malformed-language';
+      if (!agrees) return 'malformed-language';
+      return fixtureResponseLanguage(result) === undefined
+        ? 'accepted-without-language'
+        : 'accepted';
     },
     async report(observations) {
       await request('tools/call', {

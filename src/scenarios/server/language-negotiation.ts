@@ -267,6 +267,7 @@ export class LanguageNegotiationServerScenario implements ClientScenario {
         [wildcard, 'de'],
         [unsupported, 'en']
       ] as const;
+      // These are independent requests, not retries with a state handle.
       assess(
         'server-request-scope',
         'Changed and omitted preferences do not inherit an earlier preference',
@@ -411,25 +412,27 @@ export class LanguageNegotiationServerScenario implements ClientScenario {
         `expected en-US and en;q=0.9 to agree with the exact joined preference (HTTP ${joined?.status ?? 'no response'})`
       );
       const stripped = await post('tools/list', 'fr', []);
+      const strippedAccepted =
+        acceptedList(stripped) && matchesTitle(stripped, 'fr');
+      assess(
+        'server-accepts-missing-request-mirror',
+        'Accepts a valid canonical preference without its HTTP mirror',
+        'presence-and-mismatch',
+        matchesTitle(fr, 'fr') && stripped ? strippedAccepted : undefined,
+        `expected fr with no Accept-Language header; received HTTP ${stripped?.status ?? 'no response'}`
+      );
       assess(
         'server-stripped-header-cache',
         'A shared cache cannot reuse a language variant when its header was stripped',
         'caching',
-        matchesTitle(fr, 'fr') && stripped
-          ? stripped.status === 400 && stripped.error
-            ? 'SKIPPED'
-            : matchesTitle(stripped, 'fr') &&
-              metadata(stripped.result, CONTENT_LANGUAGE) === 'fr' &&
-              (stripped.headers['cache-control']
-                ?.split(',')
-                .some((value) =>
-                  /^(private|no-store)(?:\s*=|$)/i.test(value.trim())
-                ) ??
-                false)
+        strippedAccepted && stripped
+          ? (stripped.headers['cache-control']
+              ?.split(',')
+              .some((value) =>
+                /^(private|no-store)(?:\s*=|$)/i.test(value.trim())
+              ) ?? false)
           : undefined,
-        stripped?.status === 400 && stripped.error
-          ? 'server does not exercise the optional stripped-header success path'
-          : 'expected canonical fr selection and a non-shareable response when no HTTP request field can key the fr variant'
+        'expected a non-shareable French response when no HTTP request field can key the variant'
       );
 
       const calls = [];
@@ -510,31 +513,37 @@ export class LanguageNegotiationServerScenario implements ClientScenario {
           : undefined,
         'expected contentLanguage on the fr and de progress messages'
       );
+      const streams = calls.flatMap(({ reply }) =>
+        reply?.headers['content-type']?.includes('text/event-stream')
+          ? [reply]
+          : []
+      );
+      const mirroredStreams = streams.filter(
+        ({ languageLines }) => languageLines.length > 0
+      );
       assess(
         'server-sse-header-agreement',
-        'A stream-wide Content-Language agrees with every reported message',
+        'An optional stream-wide Content-Language agrees with every message carrying language metadata',
         'presence-and-mismatch',
-        progressObserved
-          ? calls.every(({ reply }) => reply?.languageLines.length === 0)
+        streams.length > 0
+          ? mirroredStreams.length === 0
             ? 'SKIPPED'
-            : calls.every(({ reply }) => {
-                if (!reply || reply.languageLines.length === 0) return true;
-                return (
-                  reply.languageLines.length === 1 &&
-                  reply.events.every((event) => {
+            : mirroredStreams.every(
+                ({ languageLines, events }) =>
+                  languageLines.length === 1 &&
+                  events.every((event) => {
                     const language = languageOfMessage(event);
                     return (
-                      language === undefined ||
-                      reply.languageLines[0] === language
+                      language === undefined || languageLines[0] === language
                     );
                   })
-                );
-              })
+              )
           : undefined,
-        progressObserved &&
-          calls.every(({ reply }) => reply?.languageLines.length === 0)
-          ? 'server correctly used the per-message fields without a stream-wide mirror'
-          : 'expected each localized SSE message to agree with any stream-wide header'
+        streams.length === 0
+          ? 'needs an SSE response to observe stream-wide language reporting'
+          : mirroredStreams.length === 0
+            ? 'no stream-wide Content-Language was sent'
+            : 'expected each per-message language report to agree with its stream-wide header'
       );
       assess(
         'server-stable-identifiers',
@@ -578,6 +587,7 @@ export class LanguageNegotiationServerScenario implements ClientScenario {
             arguments: { language: 'de' }
           })
         : undefined;
+      // Grade the selected edition, not audience tags for the whole representation.
       assess(
         'server-explicit-language',
         'An explicit content-language argument takes precedence',
@@ -630,6 +640,8 @@ export class LanguageNegotiationServerScenario implements ClientScenario {
           : undefined,
         foundErrors ? 'Error.code differed across preferences' : missingError
       );
+      // All of these fixture results contain localized audience-facing text.
+      // A language-neutral result need not carry a language report.
       assess(
         'server-report-language',
         'Reports the actual language on results, fallback and localized error data',
@@ -642,6 +654,8 @@ export class LanguageNegotiationServerScenario implements ClientScenario {
               ([reply, lang]) =>
                 metadata(reply?.result, CONTENT_LANGUAGE) === lang
             ) &&
+              (!strippedAccepted ||
+                metadata(stripped?.result, CONTENT_LANGUAGE) === 'fr') &&
               calls.every(
                 ({ lang, reply }) =>
                   metadata(reply?.result, CONTENT_LANGUAGE) === lang

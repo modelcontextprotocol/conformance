@@ -103,10 +103,20 @@ export class LanguageNegotiationClientScenario implements Scenario {
         ) {
           const previous = this.probes.get(phase) ?? [];
           this.probes.set(phase, [...previous, observation]);
-          const reportedLanguage = phase === 'omitted' ? 'en' : 'fr';
+          const reportedLanguage =
+            phase === 'missingMetadata'
+              ? undefined
+              : phase === 'invalidMetadata'
+                ? 'not_a_language'
+                : phase === 'omitted'
+                  ? 'en'
+                  : 'fr';
           if (phase === 'duplicated') {
             res.setHeader('Content-Language', ['fr', 'en']);
-          } else {
+          } else if (
+            phase !== 'missingMirror' &&
+            reportedLanguage !== undefined
+          ) {
             res.set(
               'Content-Language',
               phase === 'conflicting' ? 'en' : reportedLanguage
@@ -115,7 +125,9 @@ export class LanguageNegotiationClientScenario implements Scenario {
           res.json(
             response({
               content: [{ type: 'text', text: 'fixture response' }],
-              _meta: { [CONTENT_LANGUAGE]: reportedLanguage }
+              ...(reportedLanguage === undefined
+                ? {}
+                : { _meta: { [CONTENT_LANGUAGE]: reportedLanguage } })
             })
           );
           return;
@@ -192,6 +204,23 @@ export class LanguageNegotiationClientScenario implements Scenario {
     ].filter(({ preference }) => preference !== undefined);
     const report = this.reports.length === 1 ? this.reports[0] : undefined;
     const outcomes = record(report?.outcomes);
+    const observedOutcomes = (phases: string[]) =>
+      outcomes &&
+      phases.every(
+        (phase) => this.probes.has(phase) && typeof outcomes[phase] === 'string'
+      )
+        ? outcomes
+        : undefined;
+    const mismatchOutcomes = observedOutcomes([
+      'matched',
+      'conflicting',
+      'duplicated'
+    ]);
+    const metadataOutcomes = observedOutcomes([
+      'missingMirror',
+      'missingMetadata',
+      'invalidMetadata'
+    ]);
     const privacy = rounds.filter(
       ({ phase }) => phase === 'coarse' || phase === 'omitted'
     );
@@ -259,27 +288,37 @@ export class LanguageNegotiationClientScenario implements Scenario {
         'client-malformed-response',
         'Does not accept a mismatched or conflicting duplicated Content-Language response',
         'presence-and-mismatch',
-        outcomes &&
-          ['matched', 'conflicting', 'duplicated'].every(
-            (phase) =>
-              this.probes.has(phase) && typeof outcomes[phase] === 'string'
-          )
-          ? outcomes.matched === 'accepted' &&
-              outcomes.conflicting === 'malformed-language' &&
-              outcomes.duplicated === 'malformed-language'
+        mismatchOutcomes
+          ? mismatchOutcomes.matched === 'accepted' &&
+              mismatchOutcomes.conflicting === 'malformed-language' &&
+              mismatchOutcomes.duplicated === 'malformed-language'
           : undefined,
         'needs the matched control accepted and both conflicting responses rejected as malformed',
         'FAILURE',
         { outcomes }
       ),
       check(
+        'client-tolerates-language-metadata',
+        'Tolerates a missing mirror and ignores absent or invalid language metadata',
+        'presence-and-mismatch',
+        metadataOutcomes
+          ? metadataOutcomes.missingMirror === 'accepted' &&
+              metadataOutcomes.missingMetadata ===
+                'accepted-without-language' &&
+              metadataOutcomes.invalidMetadata === 'accepted-without-language'
+          : undefined,
+        'expected the missing mirror to preserve valid metadata and the missing or invalid metadata to leave language unspecified',
+        'FAILURE',
+        { outcomes }
+      ),
+      check(
         'client-language-cache-key',
-        'Separates cache entries for changed, omitted and distinct same-language preferences',
+        'Separates cache entries for exact preferences, including malformed strings and omission',
         'caching',
         cacheStatus,
         cacheStatus === 'SKIPPED'
-          ? 'client declared caching disabled and sent all six list requests'
-          : 'expected cache hits only for the two exact repeats, or all requests on the wire when caching is disabled',
+          ? 'client declared caching disabled and sent all list requests'
+          : 'expected cache hits only for exact repeats, or all requests on the wire when caching is disabled',
         'FAILURE',
         {
           cacheEnabled: useCache,
@@ -290,21 +329,20 @@ export class LanguageNegotiationClientScenario implements Scenario {
       ),
       check(
         'client-http-privacy',
-        'Sends only the configured coarse preference or omits both carriers',
+        'Sends only the configured coarse preference or no specific preference',
         'security-and-privacy',
         privacy.every(({ observed }) => observed.length > 0)
           ? privacy.every(({ preference, observed }) =>
               observed.every(
                 ({ preference: actual, lines }) =>
                   actual === preference &&
-                  isDeepStrictEqual(
-                    lines,
-                    preference === undefined ? [] : [preference]
-                  )
+                  (preference === undefined
+                    ? lines.length === 0 || isDeepStrictEqual(lines, ['*'])
+                    : isDeepStrictEqual(lines, [preference]))
               )
             )
           : undefined,
-        'expected fr without added locale detail for coarse and neither language field for omitted',
+        'expected fr without added detail for coarse and no canonical preference or HTTP language detail beyond "*" for omitted',
         'WARNING',
         { observations: privacy }
       )

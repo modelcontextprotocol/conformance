@@ -9,12 +9,15 @@ import { getScenario } from '../index';
 import { DRAFT_SPEC_VERSION } from '../../types';
 import {
   createLanguageFixtureClient,
-  driveLanguageFixture
+  driveLanguageFixture,
+  type LanguageFixtureClient
 } from '../../../examples/clients/typescript/sep-2792-fixture';
 import { LanguageNegotiationClientScenario } from './language-negotiation';
 import {
+  DISTINCT_MALFORMED_PREFERENCE,
   DISTINCT_PREFERENCE,
-  EXACT_PREFERENCE
+  EXACT_PREFERENCE,
+  MALFORMED_PREFERENCE
 } from '../language-negotiation-contract';
 import {
   DECLARED_CHECK_IDS,
@@ -26,26 +29,17 @@ import {
 const STATELESS = '2026-07-28' as const;
 
 describe('language-negotiation-client', () => {
-  async function run(cacheBySelectedLanguage: boolean) {
+  async function run(
+    adapt: (client: LanguageFixtureClient) => LanguageFixtureClient = (
+      client
+    ) => client
+  ) {
     const scenario = new LanguageNegotiationClientScenario();
     const { serverUrl } = await scenario.start(
       testScenarioContext(DRAFT_SPEC_VERSION)
     );
     try {
-      const client = createLanguageFixtureClient(serverUrl);
-      await driveLanguageFixture(
-        cacheBySelectedLanguage
-          ? {
-              ...client,
-              listTitle: (preference) =>
-                client.listTitle(
-                  preference === DISTINCT_PREFERENCE
-                    ? EXACT_PREFERENCE
-                    : preference
-                )
-            }
-          : client
-      );
+      await driveLanguageFixture(adapt(createLanguageFixtureClient(serverUrl)));
       return scenario.getChecks();
     } finally {
       await scenario.stop();
@@ -53,17 +47,81 @@ describe('language-negotiation-client', () => {
   }
 
   test('passes exact mirroring, controlled disclosure and the cache-key sequence', async () => {
-    const checks = await run(false);
+    const checks = await run();
     expect(checks.filter(({ status }) => status !== 'SUCCESS')).toEqual([]);
   });
 
   test('fails a client that reuses a list result for a different preference selecting the same language', async () => {
-    const checks = await run(true);
+    const checks = await run((client) => ({
+      ...client,
+      listTitle: (preference) =>
+        client.listTitle(
+          preference === DISTINCT_PREFERENCE ? EXACT_PREFERENCE : preference
+        )
+    }));
     expect(
       checks.find(({ id }) => id === 'sep-2792-client-language-cache-key')
     ).toMatchObject({
       status: 'FAILURE',
-      details: { listPreferences: [EXACT_PREFERENCE, 'fr', undefined] }
+      details: {
+        listPreferences: [
+          EXACT_PREFERENCE,
+          'fr',
+          MALFORMED_PREFERENCE,
+          DISTINCT_MALFORMED_PREFERENCE,
+          undefined
+        ]
+      }
+    });
+  });
+
+  test('fails a client that collapses distinct malformed cache keys into omission', async () => {
+    const checks = await run((client) => {
+      let defaultTitle: string | undefined;
+      return {
+        ...client,
+        async listTitle(preference) {
+          if (
+            preference === undefined ||
+            preference === MALFORMED_PREFERENCE ||
+            preference === DISTINCT_MALFORMED_PREFERENCE
+          ) {
+            return (defaultTitle ??= await client.listTitle(preference));
+          }
+          return client.listTitle(preference);
+        }
+      };
+    });
+    expect(
+      checks.find(({ id }) => id === 'sep-2792-client-language-cache-key')
+    ).toMatchObject({
+      status: 'FAILURE',
+      details: {
+        listPreferences: [
+          EXACT_PREFERENCE,
+          DISTINCT_PREFERENCE,
+          'fr',
+          MALFORMED_PREFERENCE
+        ]
+      }
+    });
+  });
+
+  test('fails a client that uses the invalid language of an otherwise acceptable response', async () => {
+    const checks = await run((client) => ({
+      ...client,
+      async probe(phase, preference) {
+        const outcome = await client.probe(phase, preference);
+        return phase === 'invalidMetadata' ? 'accepted' : outcome;
+      }
+    }));
+    expect(
+      checks.find(
+        ({ id }) => id === 'sep-2792-client-tolerates-language-metadata'
+      )
+    ).toMatchObject({
+      status: 'FAILURE',
+      details: { outcomes: { invalidMetadata: 'accepted' } }
     });
   });
 });

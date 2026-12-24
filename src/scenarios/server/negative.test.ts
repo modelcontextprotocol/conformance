@@ -510,13 +510,21 @@ describe('Server scenario negative tests', () => {
   });
 
   describe('language-negotiation-server', () => {
-    async function probe(ignoreConflictingFieldLines: boolean) {
+    async function probe(fault?: 'ignore-field-lines' | 'require-mirror') {
       const app = express();
       app.use(express.json());
       app.post('/mcp', (req, res) => {
         const preference = metadata(req.body?.params, ACCEPT_LANGUAGE);
         const lines = req.headersDistinct['accept-language'];
-        if (ignoreConflictingFieldLines && lines && lines.length > 1) {
+        if (fault === 'require-mirror' && preference === 'fr' && !lines) {
+          res.status(400).json({
+            jsonrpc: '2.0',
+            id: req.body.id,
+            error: { code: -32020, message: 'HeaderMismatch' }
+          });
+          return;
+        }
+        if (fault === 'ignore-field-lines' && lines && lines.length > 1) {
           req.headersDistinct['accept-language'] = lines.slice(0, 1);
           if (preference === 'en-US, en;q=0.9') {
             req.headersDistinct['accept-language'] = lines;
@@ -536,7 +544,7 @@ describe('Server scenario negative tests', () => {
     }
 
     it('passes the localized fixture, which does not send an optional SSE language header', async () => {
-      const checks = await probe(false);
+      const checks = await probe();
       expect(checks.filter(({ status }) => status !== 'SUCCESS')).toEqual([
         expect.objectContaining({
           id: 'sep-2792-server-sse-header-agreement',
@@ -546,12 +554,24 @@ describe('Server scenario negative tests', () => {
     });
 
     it('fails a server that ignores a conflicting repeated HTTP field line', async () => {
-      const checks = await probe(true);
+      const checks = await probe('ignore-field-lines');
       expect(
         checks.find(({ id }) => id === 'sep-2792-server-exact-header-mismatch')
       ).toMatchObject({
         status: 'FAILURE',
         errorMessage: expect.stringContaining('en;q=0.9')
+      });
+    });
+
+    it('fails a server that rejects a valid canonical preference without its mirror', async () => {
+      const checks = await probe('require-mirror');
+      expect(
+        checks.find(
+          ({ id }) => id === 'sep-2792-server-accepts-missing-request-mirror'
+        )
+      ).toMatchObject({
+        status: 'FAILURE',
+        errorMessage: expect.stringContaining('HTTP 400')
       });
     });
   });

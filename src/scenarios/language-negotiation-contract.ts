@@ -11,23 +11,34 @@ export const RESPONSE_TOOL = 'sep_2792_response';
 
 export const EXACT_PREFERENCE = 'en-US,en;q=0.9';
 export const DISTINCT_PREFERENCE = 'en-US, en;q=0.9';
+export const MALFORMED_PREFERENCE = 'fr;q=2';
+export const DISTINCT_MALFORMED_PREFERENCE = 'fr;q=3';
 export const CACHE_PREFERENCES = [
   EXACT_PREFERENCE,
   EXACT_PREFERENCE,
   DISTINCT_PREFERENCE,
   'fr',
+  MALFORMED_PREFERENCE,
+  DISTINCT_MALFORMED_PREFERENCE,
   undefined,
+  MALFORMED_PREFERENCE,
   'fr'
 ] as const;
 export const RESPONSE_PHASES = {
   matched: EXACT_PREFERENCE,
   conflicting: EXACT_PREFERENCE,
   duplicated: EXACT_PREFERENCE,
+  missingMirror: 'fr',
+  missingMetadata: 'fr',
+  invalidMetadata: 'fr',
   coarse: 'fr',
   omitted: undefined
 } as const;
 export type ResponsePhase = keyof typeof RESPONSE_PHASES;
-export type ResponseOutcome = 'accepted' | 'malformed-language';
+export type ResponseOutcome =
+  | 'accepted'
+  | 'accepted-without-language'
+  | 'malformed-language';
 
 export const SEP_2792 =
   'https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b2813d3b0ef56949cb85975a17e03ede65e28f20/seps/2792-i18n-language-negotiation.md';
