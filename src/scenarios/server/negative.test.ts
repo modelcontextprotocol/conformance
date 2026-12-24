@@ -3,10 +3,14 @@ import { spawn, ChildProcess } from 'child_process';
 import { createServer, type IncomingMessage, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import path from 'path';
+import express from 'express';
+import { serveLanguageFixture } from '../../../examples/servers/typescript/sep-2792-fixture';
 import { DNSRebindingProtectionScenario } from './dns-rebinding';
 import { ResourcesNotFoundErrorScenario } from './resources';
 import { CachingScenario } from './caching';
 import { ToolsListScenario } from './tools';
+import { LanguageNegotiationServerScenario } from './language-negotiation';
+import { ACCEPT_LANGUAGE, metadata } from '../language-negotiation-contract';
 import {
   JsonSchema2020_12Scenario,
   sep2106KeywordCheckStatus
@@ -503,6 +507,53 @@ describe('Server scenario negative tests', () => {
         })
       });
     }, 10000);
+  });
+
+  describe('language-negotiation-server', () => {
+    async function probe(ignoreConflictingFieldLines: boolean) {
+      const app = express();
+      app.use(express.json());
+      app.post('/mcp', (req, res) => {
+        const preference = metadata(req.body?.params, ACCEPT_LANGUAGE);
+        const lines = req.headersDistinct['accept-language'];
+        if (ignoreConflictingFieldLines && lines && lines.length > 1) {
+          req.headersDistinct['accept-language'] = lines.slice(0, 1);
+          if (preference === 'en-US, en;q=0.9') {
+            req.headersDistinct['accept-language'] = lines;
+          }
+        }
+        if (!serveLanguageFixture(req, res)) res.sendStatus(404);
+      });
+      const server = createServer(app);
+      const url = await listenOnRandomPort(server);
+      try {
+        return await new LanguageNegotiationServerScenario().run(
+          testContext(url, DRAFT_SPEC_VERSION)
+        );
+      } finally {
+        await closeHttpServer(server);
+      }
+    }
+
+    it('passes the localized fixture, which does not send an optional SSE language header', async () => {
+      const checks = await probe(false);
+      expect(checks.filter(({ status }) => status !== 'SUCCESS')).toEqual([
+        expect.objectContaining({
+          id: 'sep-2792-server-sse-header-agreement',
+          status: 'SKIPPED'
+        })
+      ]);
+    });
+
+    it('fails a server that ignores a conflicting repeated HTTP field line', async () => {
+      const checks = await probe(true);
+      expect(
+        checks.find(({ id }) => id === 'sep-2792-server-exact-header-mismatch')
+      ).toMatchObject({
+        status: 'FAILURE',
+        errorMessage: expect.stringContaining('en;q=0.9')
+      });
+    });
   });
 
   describe('sep2106KeywordCheckStatus (soft version gate)', () => {

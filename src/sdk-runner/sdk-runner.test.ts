@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DRAFT_PROTOCOL_VERSION, LATEST_SPEC_VERSION } from '../types';
+import {
+  DRAFT_PROTOCOL_VERSION,
+  DRAFT_SPEC_VERSION,
+  LATEST_SPEC_VERSION
+} from '../types';
 import { parseSdkSpec } from './checkout';
 import { lookupBuiltinConfig, KNOWN_SDKS } from './known-sdks';
 import { SdkConfigSchema, resolveConfigForSpec } from './config';
@@ -268,9 +272,8 @@ describe('resolveConfigForSpec', () => {
     expect(impliedSpecVersion('client', { suite: 'backcompat' })).toBe(
       '2025-03-26'
     );
-    // Empty today, and an unknown suite is the child command's error.
     expect(impliedSpecVersion('server', { suite: 'draft' })).toBe(
-      LATEST_SPEC_VERSION
+      DRAFT_SPEC_VERSION
     );
     expect(impliedSpecVersion('client', { suite: 'nope' })).toBe(
       LATEST_SPEC_VERSION

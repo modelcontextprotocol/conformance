@@ -6,6 +6,16 @@ import {
 } from './auth/test_helpers/testClient';
 import { getHandler } from '../../../examples/clients/typescript/everything-client';
 import { getScenario } from '../index';
+import { DRAFT_SPEC_VERSION } from '../../types';
+import {
+  createLanguageFixtureClient,
+  driveLanguageFixture
+} from '../../../examples/clients/typescript/sep-2792-fixture';
+import { LanguageNegotiationClientScenario } from './language-negotiation';
+import {
+  DISTINCT_PREFERENCE,
+  EXACT_PREFERENCE
+} from '../language-negotiation-contract';
 import {
   DECLARED_CHECK_IDS,
   RequestMetadataScenario
@@ -14,6 +24,49 @@ import {
 // request-metadata is a 2026-07-28 scenario; drive it at that revision so the
 // mock advertises (and the clients below send) the matching wire version.
 const STATELESS = '2026-07-28' as const;
+
+describe('language-negotiation-client', () => {
+  async function run(cacheBySelectedLanguage: boolean) {
+    const scenario = new LanguageNegotiationClientScenario();
+    const { serverUrl } = await scenario.start(
+      testScenarioContext(DRAFT_SPEC_VERSION)
+    );
+    try {
+      const client = createLanguageFixtureClient(serverUrl);
+      await driveLanguageFixture(
+        cacheBySelectedLanguage
+          ? {
+              ...client,
+              listTitle: (preference) =>
+                client.listTitle(
+                  preference === DISTINCT_PREFERENCE
+                    ? EXACT_PREFERENCE
+                    : preference
+                )
+            }
+          : client
+      );
+      return scenario.getChecks();
+    } finally {
+      await scenario.stop();
+    }
+  }
+
+  test('passes exact mirroring, controlled disclosure and the cache-key sequence', async () => {
+    const checks = await run(false);
+    expect(checks.filter(({ status }) => status !== 'SUCCESS')).toEqual([]);
+  });
+
+  test('fails a client that reuses a list result for a different preference selecting the same language', async () => {
+    const checks = await run(true);
+    expect(
+      checks.find(({ id }) => id === 'sep-2792-client-language-cache-key')
+    ).toMatchObject({
+      status: 'FAILURE',
+      details: { listPreferences: [EXACT_PREFERENCE, 'fr', undefined] }
+    });
+  });
+});
 
 // A bad client that does not send _meta
 async function badClient(serverUrl: string) {
