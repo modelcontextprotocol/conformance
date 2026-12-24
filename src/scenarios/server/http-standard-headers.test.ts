@@ -257,6 +257,84 @@ describe('http-header-validation — zero-tools Mcp-Name cases', () => {
   });
 });
 
+describe('http-header-validation — required tool arguments', () => {
+  test('uses valid required tool arguments for the whitespace-header acceptance check', async () => {
+    const seenToolCalls: any[] = [];
+    const srv = await startBareServer((body, headers) => {
+      if (body.method === 'tools/list') {
+        return {
+          status: 200,
+          body: {
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              tools: [
+                {
+                  name: 'contact',
+                  inputSchema: {
+                    type: 'object',
+                    properties: {
+                      phone: { type: 'string' },
+                      email: { type: 'string' }
+                    },
+                    required: ['phone', 'email']
+                  }
+                }
+              ]
+            }
+          }
+        };
+      }
+
+      if (body.method === 'tools/call') {
+        seenToolCalls.push({ body, headers });
+        const args = body.params?.arguments;
+        const valid = args?.phone === 'test-default' && args?.email === 'test-default';
+        const accepted = valid && headers['mcp-name'] === 'contact';
+        return {
+          status: accepted ? 200 : 400,
+          body: accepted
+            ? { jsonrpc: '2.0', id: body.id, result: { content: [] } }
+            : {
+                jsonrpc: '2.0',
+                id: body.id,
+                error: { code: -32020, message: 'Header mismatch or invalid arguments' }
+              }
+        };
+      }
+
+      return {
+        status: 400,
+        body: {
+          jsonrpc: '2.0',
+          id: body.id,
+          error: { code: -32601, message: 'Unknown method' }
+        }
+      };
+    });
+
+    let checks: ConformanceCheck[];
+    try {
+      checks = await new HttpHeaderValidationScenario().run(testContext(srv.url));
+    } finally {
+      await srv.close();
+    }
+
+    const whitespace = findAll(
+      checks,
+      'sep-2243-server-accepts-whitespace-header-value'
+    )[0];
+    expect(whitespace?.status).toBe('PASS');
+    const whitespaceCall = seenToolCalls.find(
+      ({ headers }) => headers['mcp-name'] === 'contact'
+    );
+    expect(whitespaceCall?.body.params.arguments).toEqual({
+      phone: 'test-default',
+      email: 'test-default'
+    });
+  });
+});
+
 describe('SEP-2243 server scenarios: the wire version is scoped to the run', () => {
   // A server that answers everything and records the protocol version each
   // request declared, as "<MCP-Protocol-Version header>|<_meta value>".
