@@ -83,9 +83,12 @@ The client counterpart runs with `client --scenario language-negotiation-client
 --spec-version draft`. Its [fixture driver](../../clients/typescript/sep-2792-fixture.ts)
 defines the request sequence and the follow-up report for observable cache and
 response-language outcomes. The cache sequence includes distinct malformed
-preference strings and omission. Report `accepted-without-language` for a usable
-result with no interpreted language, even if its raw `_meta` is available for
-inspection. An implicit HTTP `Accept-Language: *` is allowed on omission.
+preference strings and omission; caching is optional, but every cache hit must
+match the exact supplied preference. Report `accepted-without-language` for a
+usable result with no interpreted language, including if only the header is
+present or agreeing mirrors contain malformed values. Reject conflicts before
+interpreting language metadata. An implicit HTTP `Accept-Language: *` is allowed
+on omission.
 
 ## Endpoints
 

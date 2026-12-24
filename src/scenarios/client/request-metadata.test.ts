@@ -30,16 +30,19 @@ const STATELESS = '2026-07-28' as const;
 
 describe('language-negotiation-client', () => {
   async function run(
-    adapt: (client: LanguageFixtureClient) => LanguageFixtureClient = (
-      client
-    ) => client
+    adapt: (
+      client: LanguageFixtureClient,
+      serverUrl: string
+    ) => LanguageFixtureClient = (client) => client
   ) {
     const scenario = new LanguageNegotiationClientScenario();
     const { serverUrl } = await scenario.start(
       testScenarioContext(DRAFT_SPEC_VERSION)
     );
     try {
-      await driveLanguageFixture(adapt(createLanguageFixtureClient(serverUrl)));
+      await driveLanguageFixture(
+        adapt(createLanguageFixtureClient(serverUrl), serverUrl)
+      );
       return scenario.getChecks();
     } finally {
       await scenario.stop();
@@ -49,6 +52,19 @@ describe('language-negotiation-client', () => {
   test('passes exact mirroring, controlled disclosure and the cache-key sequence', async () => {
     const checks = await run();
     expect(checks.filter(({ status }) => status !== 'SUCCESS')).toEqual([]);
+  });
+
+  test('allows a fresh fetch for a malformed preference even with caching enabled', async () => {
+    const checks = await run((client, serverUrl) => ({
+      ...client,
+      listTitle: (preference) =>
+        preference === MALFORMED_PREFERENCE
+          ? createLanguageFixtureClient(serverUrl).listTitle(preference)
+          : client.listTitle(preference)
+    }));
+    expect(
+      checks.find(({ id }) => id === 'sep-2792-client-language-cache-key')
+    ).toMatchObject({ status: 'SUCCESS' });
   });
 
   test('fails a client that reuses a list result for a different preference selecting the same language', async () => {
@@ -107,22 +123,41 @@ describe('language-negotiation-client', () => {
     });
   });
 
-  test('fails a client that uses the invalid language of an otherwise acceptable response', async () => {
+  test.each(['invalidMetadata', 'missingMetadata'] as const)(
+    'fails a client that assigns a language in the %s response',
+    async (badPhase) => {
+      const checks = await run((client) => ({
+        ...client,
+        async probe(phase, preference) {
+          const outcome = await client.probe(phase, preference);
+          return phase === badPhase ? 'accepted' : outcome;
+        }
+      }));
+      expect(
+        checks.find(
+          ({ id }) => id === 'sep-2792-client-tolerates-language-metadata'
+        )
+      ).toMatchObject({
+        status: 'FAILURE',
+        details: { outcomes: { [badPhase]: 'accepted' } }
+      });
+    }
+  );
+
+  test('fails a client that authors an out-of-range quality value', async () => {
     const checks = await run((client) => ({
       ...client,
-      async probe(phase, preference) {
-        const outcome = await client.probe(phase, preference);
-        return phase === 'invalidMetadata' ? 'accepted' : outcome;
-      }
+      probe: (phase, preference) =>
+        client.probe(
+          phase,
+          phase === 'coarse' ? MALFORMED_PREFERENCE : preference
+        )
     }));
     expect(
       checks.find(
-        ({ id }) => id === 'sep-2792-client-tolerates-language-metadata'
+        ({ id }) => id === 'sep-2792-client-request-preference-grammar'
       )
-    ).toMatchObject({
-      status: 'FAILURE',
-      details: { outcomes: { invalidMetadata: 'accepted' } }
-    });
+    ).toMatchObject({ status: 'FAILURE' });
   });
 });
 

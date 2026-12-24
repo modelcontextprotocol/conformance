@@ -28,6 +28,10 @@ interface Observation {
   lines: readonly string[];
 }
 
+// RFC 9110 language range and optional weight; list recipients ignore empty elements.
+const languageRange =
+  /^(?:[a-z]{1,8}(?:-[a-z0-9]{1,8})*|\*)(?:[ \t]*;[ \t]*q=(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?))?$/i;
+
 export class LanguageNegotiationClientScenario implements Scenario {
   readonly name = 'language-negotiation-client';
   readonly source = { introducedIn: DRAFT_SPEC_VERSION } as const;
@@ -106,20 +110,20 @@ export class LanguageNegotiationClientScenario implements Scenario {
           const reportedLanguage =
             phase === 'missingMetadata'
               ? undefined
-              : phase === 'invalidMetadata'
+              : phase === 'invalidMetadata' ||
+                  phase === 'conflictingInvalidMetadata'
                 ? 'not_a_language'
                 : phase === 'omitted'
                   ? 'en'
                   : 'fr';
           if (phase === 'duplicated') {
             res.setHeader('Content-Language', ['fr', 'en']);
-          } else if (
-            phase !== 'missingMirror' &&
-            reportedLanguage !== undefined
-          ) {
+          } else if (phase !== 'missingMirror') {
             res.set(
               'Content-Language',
-              phase === 'conflicting' ? 'en' : reportedLanguage
+              phase === 'conflicting' || phase === 'conflictingInvalidMetadata'
+                ? 'en'
+                : (reportedLanguage ?? 'fr')
             );
           }
           res.json(
@@ -198,10 +202,11 @@ export class LanguageNegotiationClientScenario implements Scenario {
       ({ preference }) => preference !== undefined
     );
     const allObserved = applicable.every(({ observed }) => observed.length > 0);
-    const mirrored = [
-      ...rounds.flatMap(({ observed }) => observed),
-      ...this.lists
-    ].filter(({ preference }) => preference !== undefined);
+    // Exclude the deliberately malformed values injected through the cache driver.
+    const authored = rounds.flatMap(({ observed }) => observed);
+    const mirrored = [...authored, ...this.lists].filter(
+      ({ preference }) => preference !== undefined
+    );
     const report = this.reports.length === 1 ? this.reports[0] : undefined;
     const outcomes = record(report?.outcomes);
     const observedOutcomes = (phases: string[]) =>
@@ -214,7 +219,8 @@ export class LanguageNegotiationClientScenario implements Scenario {
     const mismatchOutcomes = observedOutcomes([
       'matched',
       'conflicting',
-      'duplicated'
+      'duplicated',
+      'conflictingInvalidMetadata'
     ]);
     const metadataOutcomes = observedOutcomes([
       'missingMirror',
@@ -227,24 +233,32 @@ export class LanguageNegotiationClientScenario implements Scenario {
 
     const useCache = report?.cacheEnabled;
     const listPreferences = this.lists.map(({ preference }) => preference);
-    const networkExpected =
-      useCache === true
-        ? [...new Set(CACHE_PREFERENCES)]
-        : [...CACHE_PREFERENCES];
-    const expectedTitles =
-      useCache === true
-        ? CACHE_PREFERENCES.map(
-            (preference) =>
-              this.lists[networkExpected.indexOf(preference)]?.title
-          )
-        : this.lists.map(({ title }) => title);
+    const listTitles = report?.listTitles;
+    let nextList = 0;
+    const seenTitles = new Map<string, (typeof CACHE_PREFERENCES)[number]>();
     const validCacheRun =
-      isDeepStrictEqual(listPreferences, networkExpected) &&
-      isDeepStrictEqual(report?.listTitles, expectedTitles);
+      Array.isArray(listTitles) &&
+      listTitles.length === CACHE_PREFERENCES.length &&
+      CACHE_PREFERENCES.every((preference, i) => {
+        const title = listTitles[i];
+        const next = this.lists[nextList];
+        if (next && title === next.title && next.preference === preference) {
+          seenTitles.set(title, preference);
+          nextList++;
+          return true;
+        }
+        return (
+          useCache === true &&
+          typeof title === 'string' &&
+          seenTitles.has(title) &&
+          seenTitles.get(title) === preference
+        );
+      }) &&
+      nextList === this.lists.length;
     const cacheStatus =
       typeof useCache !== 'boolean'
         ? undefined
-        : useCache === false && validCacheRun
+        : validCacheRun && nextList === CACHE_PREFERENCES.length
           ? 'SKIPPED'
           : validCacheRun;
 
@@ -262,6 +276,23 @@ export class LanguageNegotiationClientScenario implements Scenario {
           ? 'requested preference was absent or changed in params._meta'
           : 'needs the client to exercise each known-preference request',
         'WARNING'
+      ),
+      check(
+        'client-request-preference-grammar',
+        'Uses HTTP Accept-Language grammar for authored preferences',
+        'request-behavior',
+        allObserved
+          ? authored.every(
+              ({ preference }) =>
+                preference === undefined ||
+                (typeof preference === 'string' &&
+                  preference.split(',').every((item) => {
+                    const value = item.replace(/^[ \t]+|[ \t]+$/g, '');
+                    return value === '' || languageRange.test(value);
+                  }))
+            )
+          : undefined,
+        'expected only valid language ranges and weights in canonical request preferences'
       ),
       check(
         'client-exact-request-mirror',
@@ -291,15 +322,17 @@ export class LanguageNegotiationClientScenario implements Scenario {
         mismatchOutcomes
           ? mismatchOutcomes.matched === 'accepted' &&
               mismatchOutcomes.conflicting === 'malformed-language' &&
-              mismatchOutcomes.duplicated === 'malformed-language'
+              mismatchOutcomes.duplicated === 'malformed-language' &&
+              mismatchOutcomes.conflictingInvalidMetadata ===
+                'malformed-language'
           : undefined,
-        'needs the matched control accepted and both conflicting responses rejected as malformed',
+        'expected the matched control to be accepted and each conflict rejected before interpreting language metadata',
         'FAILURE',
         { outcomes }
       ),
       check(
         'client-tolerates-language-metadata',
-        'Tolerates a missing mirror and ignores absent or invalid language metadata',
+        'Tolerates a missing mirror and ignores a header alone or invalid metadata',
         'presence-and-mismatch',
         metadataOutcomes
           ? metadataOutcomes.missingMirror === 'accepted' &&
@@ -317,14 +350,14 @@ export class LanguageNegotiationClientScenario implements Scenario {
         'caching',
         cacheStatus,
         cacheStatus === 'SKIPPED'
-          ? 'client declared caching disabled and sent all list requests'
-          : 'expected cache hits only for exact repeats, or all requests on the wire when caching is disabled',
+          ? 'client served every list from the network without cache reuse'
+          : 'expected each list result to come from a fresh request or a cached result for the exact preference',
         'FAILURE',
         {
           cacheEnabled: useCache,
           listPreferences,
-          expected: networkExpected,
-          titles: report?.listTitles
+          requested: CACHE_PREFERENCES,
+          titles: listTitles
         }
       ),
       check(

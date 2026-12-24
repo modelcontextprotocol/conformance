@@ -510,12 +510,26 @@ describe('Server scenario negative tests', () => {
   });
 
   describe('language-negotiation-server', () => {
-    async function probe(fault?: 'ignore-field-lines' | 'require-mirror') {
+    async function probe(
+      fault?: 'ignore-field-lines' | 'require-mirror' | 'reject-malformed'
+    ) {
       const app = express();
       app.use(express.json());
       app.post('/mcp', (req, res) => {
         const preference = metadata(req.body?.params, ACCEPT_LANGUAGE);
         const lines = req.headersDistinct['accept-language'];
+        if (
+          fault === 'reject-malformed' &&
+          preference === 'fr;q=2' &&
+          lines?.[0] === preference
+        ) {
+          res.status(400).json({
+            jsonrpc: '2.0',
+            id: req.body.id,
+            error: { code: -32602, message: 'Invalid language preference' }
+          });
+          return;
+        }
         if (fault === 'require-mirror' && preference === 'fr' && !lines) {
           res.status(400).json({
             jsonrpc: '2.0',
@@ -568,6 +582,18 @@ describe('Server scenario negative tests', () => {
       expect(
         checks.find(
           ({ id }) => id === 'sep-2792-server-accepts-missing-request-mirror'
+        )
+      ).toMatchObject({
+        status: 'FAILURE',
+        errorMessage: expect.stringContaining('HTTP 400')
+      });
+    });
+
+    it('fails a server that rejects an agreeing but malformed language preference', async () => {
+      const checks = await probe('reject-malformed');
+      expect(
+        checks.find(
+          ({ id }) => id === 'sep-2792-server-malformed-preference-fallback'
         )
       ).toMatchObject({
         status: 'FAILURE',

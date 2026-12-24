@@ -28,6 +28,7 @@ export const RESPONSE_PHASES = {
   matched: EXACT_PREFERENCE,
   conflicting: EXACT_PREFERENCE,
   duplicated: EXACT_PREFERENCE,
+  conflictingInvalidMetadata: 'fr',
   missingMirror: 'fr',
   missingMetadata: 'fr',
   invalidMetadata: 'fr',
@@ -41,7 +42,7 @@ export type ResponseOutcome =
   | 'malformed-language';
 
 export const SEP_2792 =
-  'https://github.com/modelcontextprotocol/modelcontextprotocol/blob/b2813d3b0ef56949cb85975a17e03ede65e28f20/seps/2792-i18n-language-negotiation.md';
+  'https://github.com/modelcontextprotocol/modelcontextprotocol/blob/9386b3bf67c3f751043ecd82b22e981106deeae6/seps/2792-i18n-language-negotiation.md';
 
 export const COPY = {
   en: {

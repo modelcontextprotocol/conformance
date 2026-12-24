@@ -254,6 +254,7 @@ export class LanguageNegotiationServerScenario implements ClientScenario {
       const weighted = await post('tools/list', 'en;q=0.1, fr;q=0.9');
       const wildcard = await post('tools/list', 'en;q=0, fr;q=0, *;q=0.5');
       const unsupported = await post('tools/list', 'ja');
+      const bareHeader = await post('tools/list', undefined, ['fr']);
       const listed = Boolean(findTool(en, DEPLOY_TOOL));
       const missingTool = `needs tools/list to expose the ${DEPLOY_TOOL} language fixture`;
       const discovery = [
@@ -272,11 +273,13 @@ export class LanguageNegotiationServerScenario implements ClientScenario {
         'server-request-scope',
         'Changed and omitted preferences do not inherit an earlier preference',
         'request-behavior',
-        listed && fr?.reusedSocket && omitted?.reusedSocket
-          ? matchesTitle(fr, 'fr') && matchesTitle(omitted, 'en')
+        listed && fr?.reusedSocket && omitted?.reusedSocket && bareHeader
+          ? matchesTitle(fr, 'fr') &&
+              matchesTitle(omitted, 'en') &&
+              matchesTitle(bareHeader, 'en')
           : undefined,
         listed
-          ? 'expected French, then default English on the same reused connection'
+          ? 'expected French, then default English on the reused connection, and default English for a bare French header'
           : missingTool
       );
       assess(
@@ -367,7 +370,8 @@ export class LanguageNegotiationServerScenario implements ClientScenario {
         ['en-US', ['en-us']],
         ['en-US,en;q=0.9', ['en-US, en;q=0.9']],
         ['en;q=0.9', ['en;q=0.900']],
-        ['en-US', ['en-US', 'en;q=0.9']]
+        ['en-US', ['en-US', 'en;q=0.9']],
+        ['fr;q=2', ['fr;q=3']]
       ] as const;
       const rejected: (Reply | undefined)[] = [];
       for (const [preference, lines] of mismatches) {
@@ -393,10 +397,20 @@ export class LanguageNegotiationServerScenario implements ClientScenario {
           : 'needs a successful matched tools/list control'
       );
       const ows = await post('tools/list', 'en', [' \ten \t']);
+      const malformed = await post('tools/list', 'fr;q=2');
       const joined = await post('tools/list', 'en-US, en;q=0.9', [
         'en-US',
         'en;q=0.9'
       ]);
+      assess(
+        'server-malformed-preference-fallback',
+        'Ignores an agreeing but malformed preference and uses the default',
+        'security-and-privacy',
+        matchesTitle(en, 'en') && malformed
+          ? acceptedList(malformed) && matchesTitle(malformed, 'en')
+          : undefined,
+        `expected default en for fr;q=2; received HTTP ${malformed?.status ?? 'no response'}`
+      );
       assess(
         'server-http-ows',
         'Ignores optional whitespace surrounding the HTTP field value',
