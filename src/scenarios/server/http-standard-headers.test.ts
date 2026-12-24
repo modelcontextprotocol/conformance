@@ -270,6 +270,20 @@ describe('http-header-validation — required tool arguments', () => {
             result: {
               tools: [
                 {
+                  name: 'conditional',
+                  inputSchema: {
+                    type: 'object',
+                    allOf: [
+                      {
+                        anyOf: [
+                          { required: ['phone'] },
+                          { required: ['email'] }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                {
                   name: 'contact',
                   inputSchema: {
                     type: 'object',
@@ -289,7 +303,8 @@ describe('http-header-validation — required tool arguments', () => {
       if (body.method === 'tools/call') {
         seenToolCalls.push({ body, headers });
         const args = body.params?.arguments;
-        const valid = args?.phone === 'test-default' && args?.email === 'test-default';
+        const valid =
+          args?.phone === 'test-default' && args?.email === 'test-default';
         const accepted = valid && headers['mcp-name'] === 'contact';
         return {
           status: accepted ? 200 : 400,
@@ -298,7 +313,10 @@ describe('http-header-validation — required tool arguments', () => {
             : {
                 jsonrpc: '2.0',
                 id: body.id,
-                error: { code: -32020, message: 'Header mismatch or invalid arguments' }
+                error: {
+                  code: -32020,
+                  message: 'Header mismatch or invalid arguments'
+                }
               }
         };
       }
@@ -315,7 +333,9 @@ describe('http-header-validation — required tool arguments', () => {
 
     let checks: ConformanceCheck[];
     try {
-      checks = await new HttpHeaderValidationScenario().run(testContext(srv.url));
+      checks = await new HttpHeaderValidationScenario().run(
+        testContext(srv.url)
+      );
     } finally {
       await srv.close();
     }
@@ -324,7 +344,7 @@ describe('http-header-validation — required tool arguments', () => {
       checks,
       'sep-2243-server-accepts-whitespace-header-value'
     )[0];
-    expect(whitespace?.status).toBe('PASS');
+    expect(whitespace?.status).toBe('SUCCESS');
     const whitespaceCall = seenToolCalls.find(
       ({ headers }) => headers['mcp-name'] === 'contact'
     );

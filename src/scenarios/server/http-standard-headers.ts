@@ -395,7 +395,25 @@ export class HttpHeaderValidationScenario implements ClientScenario {
       );
 
       if (toolsResult.tools && toolsResult.tools.length > 0) {
-        const tool = toolsResult.tools[0];
+        // A top-level required list cannot describe conditional requirements
+        // such as the everything server's contact schema. Prefer a simple
+        // schema so argument validation does not mask the header verdict.
+        const tool =
+          toolsResult.tools.find(
+            ({ inputSchema }) =>
+              inputSchema &&
+              typeof inputSchema === 'object' &&
+              ![
+                'allOf',
+                'anyOf',
+                'oneOf',
+                'if',
+                'not',
+                '$ref',
+                'dependentRequired',
+                'dependentSchemas'
+              ].some((key) => key in inputSchema)
+          ) ?? toolsResult.tools[0];
         const toolName = tool.name;
         const inputSchema = tool.inputSchema as
           | {
@@ -427,7 +445,10 @@ export class HttpHeaderValidationScenario implements ClientScenario {
             ) {
               defaultArgs[paramName] = first;
             }
-          } else if (property.type === 'number' || property.type === 'integer') {
+          } else if (
+            property.type === 'number' ||
+            property.type === 'integer'
+          ) {
             defaultArgs[paramName] = 0;
           } else if (property.type === 'boolean') {
             defaultArgs[paramName] = false;
@@ -500,7 +521,7 @@ export class HttpHeaderValidationScenario implements ClientScenario {
             jsonrpc: '2.0',
             id: 0,
             method: 'tools/call',
-            params: { name: toolName, arguments: {} }
+            params: { name: toolName, arguments: defaultArgs }
           },
           { 'Mcp-Method': 'tools/call' },
           SPEC_REFERENCE,
