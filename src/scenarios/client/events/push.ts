@@ -76,7 +76,12 @@ export class EventsClientPushScenario extends EventsClientScenarioBase {
     send({
       jsonrpc: '2.0',
       method: EVENTS_ACTIVE_NOTIFICATION,
-      params: { cursor: position(), truncated: false, _meta: meta }
+      params: {
+        cursor: position(),
+        truncated: false,
+        heartbeatMs: HEARTBEAT_MS,
+        _meta: meta
+      }
     });
     send({
       jsonrpc: '2.0',
@@ -122,7 +127,7 @@ export class EventsClientPushScenario extends EventsClientScenarioBase {
 
     const RECONNECT_ID = 'sep-3415-client-stream-reconnect-with-cursor';
     const RECONNECT_DESC =
-      'A client that has received neither an event nor a heartbeat for more than twice the heartbeat interval SHOULD treat the stream as dead and reconnect with its cursor.';
+      'A client that has received no message on the stream for three times the granted `heartbeatMs`, counted from `notifications/events/active`, SHOULD treat the stream as dead and reconnect with its cursor.';
     const expected = this.lastCursor.get(REPLAY_TYPE);
     if (ticks.length === 0) {
       checks.push(

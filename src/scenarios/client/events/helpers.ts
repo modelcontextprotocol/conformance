@@ -67,7 +67,10 @@ export function descriptor(name: string, mode: DeliveryMode): object {
         ? 'A counter that ticks on every poll; replays from a cursor.'
         : 'Has no addressable history, so every cursor is null.',
     delivery: [mode],
-    inputSchema: { type: 'object', properties: {} }
+    inputSchema: { type: 'object', properties: {} },
+    // Every event type has one (Beta: Event Types); a strict client rejects a
+    // listing without it and never subscribes.
+    payloadSchema: { type: 'object' }
   };
 }
 
