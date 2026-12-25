@@ -36,6 +36,7 @@ export class SSERetryScenario implements Scenario {
   // Pending tool call to respond to after reconnection
   private pendingToolCallId: number | string | null = null;
   private getResponseStream: http.ServerResponse | null = null;
+  private closeStreamTimer: NodeJS.Timeout | null = null;
 
   // Tolerance for timing validation (early side only; lateness is not gated)
   private readonly EARLY_TOLERANCE = 50; // Allow 50ms early for scheduler variance
@@ -63,8 +64,17 @@ export class SSERetryScenario implements Scenario {
   }
 
   async stop(): Promise<void> {
+    if (this.closeStreamTimer) {
+      clearTimeout(this.closeStreamTimer);
+      this.closeStreamTimer = null;
+    }
+    if (this.getResponseStream && !this.getResponseStream.writableEnded) {
+      this.getResponseStream.end();
+    }
+    this.getResponseStream = null;
     return new Promise((resolve, reject) => {
       if (this.server) {
+        this.server.closeAllConnections?.();
         this.server.close((err) => {
           if (err) {
             reject(err);
@@ -90,9 +100,13 @@ export class SSERetryScenario implements Scenario {
     res: http.ServerResponse
   ): void {
     if (req.method === 'GET') {
-      // Track GET reconnection timing and Last-Event-ID
-      this.getConnectionCount++;
-      this.getReconnectionTime = performance.now();
+      const isReconnect = this.toolStreamCloseTime !== null;
+      if (isReconnect) {
+        this.getConnectionCount++;
+        if (this.getReconnectionTime === null) {
+          this.getReconnectionTime = performance.now();
+        }
+      }
 
       const lastEventId = req.headers['last-event-id'] as string | undefined;
       const description = lastEventId
@@ -108,15 +122,16 @@ export class SSERetryScenario implements Scenario {
           method: 'GET',
           url: req.url,
           headers: req.headers,
+          isReconnect,
           connectionCount: this.getConnectionCount
         }
       });
 
-      if (lastEventId) {
+      if (isReconnect && lastEventId) {
         this.lastEventIds.push(lastEventId);
       }
 
-      // Handle GET SSE stream request (reconnection)
+      // Handle GET SSE stream request (standalone or reconnection)
       this.handleGetSSEStream(req, res);
     } else if (req.method === 'POST') {
       // Handle POST JSON-RPC requests
@@ -383,7 +398,8 @@ export class SSERetryScenario implements Scenario {
     });
 
     // Close the stream after a short delay to trigger reconnection
-    setTimeout(() => {
+    this.closeStreamTimer = setTimeout(() => {
+      this.closeStreamTimer = null;
       this.toolStreamCloseTime = performance.now();
       this.checks.push({
         id: 'outgoing-stream-close',
