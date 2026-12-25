@@ -32,12 +32,10 @@ export class OfflineAccessScopeScenario implements Scenario {
   private server = new ServerLifecycle();
   private checks: ConformanceCheck[] = [];
   private grantTypesChecked = false;
-  private capturedCimdUrl: string | undefined;
 
   async start(ctx: ScenarioContext): Promise<ScenarioUrls> {
     this.checks = [];
     this.grantTypesChecked = false;
-    this.capturedCimdUrl = undefined;
 
     const tokenVerifier = new MockTokenVerifier(this.checks, ['mcp:basic']);
 
@@ -72,12 +70,7 @@ export class OfflineAccessScopeScenario implements Scenario {
           tokenEndpointAuthMethod: 'none'
         };
       },
-      onAuthorizationRequest: (data) => {
-        // Capture CIMD URL if client used URL-based client_id
-        if (data.clientId && data.clientId.startsWith('http')) {
-          this.capturedCimdUrl = data.clientId;
-        }
-
+      onAuthorizationRequest: async (data) => {
         // Check if client included offline_access in scope
         const requestedScopes = data.scope ? data.scope.split(' ') : [];
         const hasOfflineAccess = requestedScopes.includes('offline_access');
@@ -95,6 +88,16 @@ export class OfflineAccessScopeScenario implements Scenario {
             requestedScope: data.scope || 'none'
           }
         });
+
+        // Fetch and inspect CIMD metadata while the client is still running
+        // and before the runner reads getChecks().
+        if (
+          data.clientId &&
+          data.clientId.startsWith('http') &&
+          !this.grantTypesChecked
+        ) {
+          await this.checkCimdGrantTypes(data.clientId);
+        }
       }
     });
     await this.authServer.start(authApp);
@@ -118,59 +121,74 @@ export class OfflineAccessScopeScenario implements Scenario {
     return { serverUrl: `${this.server.getUrl()}/mcp` };
   }
 
-  async stop() {
-    // If client used CIMD and we haven't checked grant_types yet,
-    // attempt to fetch the CIMD URL to inspect the metadata document
-    if (this.capturedCimdUrl && !this.grantTypesChecked) {
-      try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 3000);
-        const response = await fetch(this.capturedCimdUrl, {
-          signal: controller.signal
-        });
-        clearTimeout(timeout);
+  private async checkCimdGrantTypes(cimdUrl: string): Promise<void> {
+    this.grantTypesChecked = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      const response = await fetch(cimdUrl, {
+        signal: controller.signal
+      });
 
-        if (response.ok) {
-          const metadata = await response.json();
-          const grantTypes: string[] = metadata.grant_types || [];
-          const hasRefreshToken = grantTypes.includes('refresh_token');
-          this.grantTypesChecked = true;
-          this.checks.push({
-            id: 'sep-2207-client-metadata-grant-types',
-            name: 'Client metadata includes refresh_token grant type (CIMD)',
-            description: hasRefreshToken
-              ? 'Client metadata document includes refresh_token in grant_types'
-              : 'Client SHOULD include refresh_token in grant_types client metadata (SEP-2207)',
-            status: hasRefreshToken ? 'SUCCESS' : 'WARNING',
-            timestamp: new Date().toISOString(),
-            specReferences: [SpecReferences.SEP_2207_REFRESH_TOKEN_GUIDANCE],
-            details: {
-              registrationMethod: 'CIMD',
-              cimdUrl: this.capturedCimdUrl,
-              grantTypes: grantTypes.length > 0 ? grantTypes.join(' ') : 'none'
-            }
-          });
-        }
-      } catch {
-        // CIMD URL didn't resolve - emit info check
-        this.grantTypesChecked = true;
+      if (!response.ok) {
         this.checks.push({
           id: 'sep-2207-client-metadata-grant-types',
           name: 'Client metadata includes refresh_token grant type (CIMD)',
           description:
-            'Client used CIMD but metadata URL could not be fetched to verify grant_types',
+            'Client used CIMD but metadata URL returned a non-OK response while verifying grant_types',
           status: 'INFO',
           timestamp: new Date().toISOString(),
           specReferences: [SpecReferences.SEP_2207_REFRESH_TOKEN_GUIDANCE],
           details: {
             registrationMethod: 'CIMD',
-            cimdUrl: this.capturedCimdUrl,
-            fetchFailed: true
+            cimdUrl,
+            fetchFailed: true,
+            httpStatus: response.status
           }
         });
+        return;
       }
-    }
 
+      const metadata = await response.json();
+      const grantTypes: string[] = metadata.grant_types || [];
+      const hasRefreshToken = grantTypes.includes('refresh_token');
+      this.checks.push({
+        id: 'sep-2207-client-metadata-grant-types',
+        name: 'Client metadata includes refresh_token grant type (CIMD)',
+        description: hasRefreshToken
+          ? 'Client metadata document includes refresh_token in grant_types'
+          : 'Client SHOULD include refresh_token in grant_types client metadata (SEP-2207)',
+        status: hasRefreshToken ? 'SUCCESS' : 'WARNING',
+        timestamp: new Date().toISOString(),
+        specReferences: [SpecReferences.SEP_2207_REFRESH_TOKEN_GUIDANCE],
+        details: {
+          registrationMethod: 'CIMD',
+          cimdUrl,
+          grantTypes: grantTypes.length > 0 ? grantTypes.join(' ') : 'none'
+        }
+      });
+    } catch {
+      // CIMD URL didn't resolve - emit info check
+      this.checks.push({
+        id: 'sep-2207-client-metadata-grant-types',
+        name: 'Client metadata includes refresh_token grant type (CIMD)',
+        description:
+          'Client used CIMD but metadata URL could not be fetched to verify grant_types',
+        status: 'INFO',
+        timestamp: new Date().toISOString(),
+        specReferences: [SpecReferences.SEP_2207_REFRESH_TOKEN_GUIDANCE],
+        details: {
+          registrationMethod: 'CIMD',
+          cimdUrl,
+          fetchFailed: true
+        }
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async stop() {
     await this.authServer.stop();
     await this.server.stop();
   }
