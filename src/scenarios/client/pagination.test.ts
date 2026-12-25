@@ -6,7 +6,7 @@ import {
 } from '../../../examples/clients/typescript/pagination-broken-client';
 import { getScenario, listCoreScenarios } from '../index';
 import { testScenarioContext } from '../../mock-server/testing';
-import { DRAFT_PROTOCOL_VERSION, LATEST_SPEC_VERSION } from '../../types';
+import { DRAFT_SPEC_VERSION, LATEST_SPEC_VERSION } from '../../types';
 import { PaginationScenario } from './pagination';
 import {
   InlineClientRunner,
@@ -24,7 +24,7 @@ test('client-pagination is registered in the core suite', () => {
   expect(listCoreScenarios()).toContain('client-pagination');
 });
 
-describe.each([LATEST_SPEC_VERSION, DRAFT_PROTOCOL_VERSION] as const)(
+describe.each(['2025-11-25', LATEST_SPEC_VERSION, DRAFT_SPEC_VERSION] as const)(
   'client-pagination at %s',
   (specVersion) => {
     test('everything-client completes the traversal with no skipped checks', async () => {

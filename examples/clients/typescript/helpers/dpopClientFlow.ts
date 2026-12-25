@@ -1,5 +1,3 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { request } from 'undici';
 import { createHash, randomBytes } from 'crypto';
 import {
@@ -7,6 +5,7 @@ import {
   buildDpopProof
 } from '../../../../src/scenarios/client/auth/helpers/dpopProof';
 import { logger } from './logger';
+import { connectMcp } from './mcpSession';
 
 /**
  * Shared DPoP client flow (SEP-1932 / RFC 9449). Acquires a DPoP-bound access
@@ -16,7 +15,7 @@ import { logger } from './logger';
  * The OAuth flow is hand-rolled rather than reusing ConformanceOAuthProvider /
  * withOAuthRetry because the SDK's OAuth provider offers no hook to attach a
  * DPoP proof to the token-endpoint request, which is required to obtain a bound
- * token. The MCP session itself does use the SDK Client (via a fetch wrapper).
+ * token. The MCP session itself goes through connectMcp (via a fetch wrapper).
  *
  * Parameterized so the compliant client and the deliberately-broken variants
  * differ by exactly one behaviour:
@@ -211,21 +210,15 @@ export async function runDpopClient(
     return res;
   };
 
-  const client = new Client(
-    { name: 'conformance-dpop-client', version: '1.0.0' },
-    { capabilities: {} }
-  );
-  const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
-    fetch: dpopFetch as typeof fetch
+  const session = await connectMcp(mcpUrl, 'conformance-dpop-client', {
+    fetch: dpopFetch
   });
-
-  await client.connect(transport);
   logger.debug('Connected to MCP server');
-  await client.listTools();
+  await session.listTools();
   logger.debug('Listed tools');
-  await client.callTool({ name: 'test-tool', arguments: {} });
+  await session.callTool('test-tool');
   logger.debug('Called tool');
-  await transport.close();
+  await session.close();
 }
 
 function stripQuery(url: string): string {
