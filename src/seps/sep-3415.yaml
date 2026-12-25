@@ -224,7 +224,8 @@
 #     webhook-delivery.ts (events-webhook-delivery), 30 rows —
 #       sep-3415-delivery-*, sep-3415-verification-*, sep-3415-ssrf-*,
 #       sep-3415-envelope-* and sep-3415-error-callback-endpoint-error, graded
-#       from an HTTP receiver the harness runs. The receiver publishes
+#       from a receiver the harness runs, over https when
+#       EVENTS_RECEIVER_CA_DIR names its CA. The receiver publishes
 #       /.well-known/mcp-webhook-receiver.json over one path prefix and no other,
 #       so a server that takes the document path and one that handshakes are both
 #       exercised in a single run; EVENTS_RECEIVER_WELL_KNOWN=0 withholds it.
@@ -259,6 +260,14 @@
 #   is the SSRF probe rather than a degraded run — a conformant server refuses
 #   it, and one that delivers there fails the SSRF rows and supplies real
 #   deliveries for everything else.
+#
+#   The well-known document only counts on an https origin. Set
+#   EVENTS_RECEIVER_CA_DIR to a directory, and the loopback receiver serves
+#   https with a leaf signed by `ca.pem` and `ca-key.pem` there. The harness
+#   writes a new pair when the directory has none. Start the server trusting
+#   `ca.pem`, for example with NODE_EXTRA_CA_CERTS, and it can confirm intent
+#   from the document. EVENTS_RECEIVER_PORT pins the receiver's port, for a
+#   server that allowlists one callback origin.
 #
 # measured against mcpkit, 2026-09-17, examples/events/kitchen-sink at
 #   `d2950655`: events-discovery 8/11, events-poll 26/29. The poll number was

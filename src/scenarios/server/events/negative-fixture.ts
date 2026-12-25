@@ -17,6 +17,8 @@ import { EVENTS_EXTENSION_ID } from './helpers';
 import { createHash, createHmac } from 'crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
+import { rootCertificates } from 'tls';
+import { Agent, fetch as undiciFetch } from 'undici';
 import { withRequiredResultFields } from '../../../mock-server';
 import { DRAFT_PROTOCOL_VERSION } from '../../../types';
 import { HEADER_MISMATCH } from '../../../spec-types/draft';
@@ -220,6 +222,12 @@ export interface SubscribeBehaviour {
  * guard disabled, which is the state the demo fixtures ship in.
  */
 export interface DeliveryBehaviour {
+  /**
+   * A CA certificate, PEM, to trust for callbacks on top of the system roots,
+   * the way a server is told to trust the harness's https receiver. Without
+   * it the receiver's certificate is refused.
+   */
+  trustCa?: string;
   /** Events to send after the first, each with a fresh `webhook-id`. */
   followUpEvents?: number;
   /** Stop sending to a callback once it has answered `410`, as a server that suspends on it would. */
@@ -249,6 +257,12 @@ export interface DeliveryBehaviour {
    * fixture then delivers anyway, which is the case the rule exists to catch.
    */
   verifyViaWellKnown?: boolean;
+  /**
+   * With `verifyViaWellKnown`, run the synchronous handshake for a callback
+   * the document does not cover, as mcpkit does. The default delivers to it
+   * unverified.
+   */
+  handshakeWhenUncovered?: boolean;
   /** Code to answer when the handshake fails, where the table says -32027. */
   challengeFailureCode?: number;
   /** `data.reason` for that failure, where the table wants a category. */
@@ -1385,13 +1399,21 @@ export async function startEventsFixture(
         held.at = held.at ?? Date.now();
       }
 
+      let handshake = opts.delivery?.synchronousVerification === true;
       if (opts.delivery?.verifyViaWellKnown && typeof url === 'string') {
-        await fetchReceiverWellKnown(url);
-      } else if (
-        opts.delivery?.synchronousVerification &&
-        typeof url === 'string'
-      ) {
-        const echoed = await challengeCallback(url, delivery.secret, id);
+        const covered = await fetchReceiverWellKnown(
+          url,
+          opts.delivery.trustCa
+        );
+        handshake = !covered && opts.delivery.handshakeWhenUncovered === true;
+      }
+      if (opts.delivery && handshake && typeof url === 'string') {
+        const echoed = await challengeCallback(
+          url,
+          delivery.secret,
+          id,
+          opts.delivery.trustCa
+        );
         if (!echoed.ok && !opts.delivery.ignoreFailedEcho) {
           const leak = opts.delivery.challengeFailureLeaksBody
             ? `: endpoint answered ${echoed.body}`
@@ -1717,7 +1739,22 @@ const FOLLOW_UP_GAP_MS = 300;
  * one signed `verification` POST, and true only for a 2xx whose body echoes the
  * nonce. No retries and no redirects, the same as a delivery.
  */
-async function fetchReceiverWellKnown(callbackUrl: string): Promise<boolean> {
+/** `fetch`, trusting `ca` on top of the system roots when one is given. */
+function callbackFetch(ca: string | undefined): typeof globalThis.fetch {
+  if (!ca) return globalThis.fetch;
+  const dispatcher = new Agent({ connect: { ca: [...rootCertificates, ca] } });
+  return ((input: string | URL, init?: RequestInit) =>
+    undiciFetch(input, {
+      ...(init as object),
+      dispatcher
+    })) as unknown as typeof globalThis.fetch;
+}
+
+async function fetchReceiverWellKnown(
+  callbackUrl: string,
+  trustCa?: string
+): Promise<boolean> {
+  const fetch = callbackFetch(trustCa);
   try {
     const origin = new URL(callbackUrl).origin;
     const res = await fetch(`${origin}/.well-known/mcp-webhook-receiver.json`);
@@ -1738,8 +1775,10 @@ async function fetchReceiverWellKnown(callbackUrl: string): Promise<boolean> {
 async function challengeCallback(
   url: string,
   secret: unknown,
-  subscriptionId: string
+  subscriptionId: string,
+  trustCa?: string
 ): Promise<{ ok: boolean; body: string }> {
+  const fetch = callbackFetch(trustCa);
   const key =
     typeof secret === 'string' && secret.startsWith('whsec_')
       ? Buffer.from(secret.slice('whsec_'.length), 'base64')
@@ -1807,6 +1846,7 @@ async function deliverToCallback(
   retryPolicy?: FixtureRetryPolicy,
   isSubscribed?: () => boolean
 ): Promise<void> {
+  const fetch = callbackFetch(behaviour.trustCa);
   let gone = false;
   const key =
     typeof secret === 'string' && secret.startsWith('whsec_')
