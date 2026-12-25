@@ -34,6 +34,10 @@ export const ClientConformanceContextSchema = z.discriminatedUnion('name', [
     idp_token_endpoint: z.string()
   }),
   z.object({
+    name: z.literal('client-request-timeout'),
+    requestTimeoutMs: z.number().int().positive()
+  }),
+  z.object({
     name: z.literal('auth/wif-jwt-bearer'),
     client_id: z.string(),
     valid_jwt: z.string(),
