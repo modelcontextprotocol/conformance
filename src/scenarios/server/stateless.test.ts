@@ -906,4 +906,70 @@ describe('Stateless Server Scenario Negative Tests', () => {
     expect(promptsCheck?.status).toBe('WARNING');
     expect(toolsCheck?.status).toBe('WARNING');
   });
+
+  test('Reports missing JSON-RPC response for non-JSON prompts/list and tools/list probes', async () => {
+    const origFetch = global.fetch;
+    try {
+      for (const advertisePrompts of [false, true]) {
+        global.fetch = async (_url: any, init: any) => {
+          const body = JSON.parse(init.body);
+          if (body.method === 'server/discover') {
+            return {
+              status: 200,
+              json: async () => ({
+                jsonrpc: '2.0',
+                id: body.id,
+                result: {
+                  supportedVersions: ['2026-07-28'],
+                  capabilities: advertisePrompts ? { prompts: {} } : {},
+                  serverInfo: { name: 'broken-probe-server', version: '1.0.0' }
+                }
+              })
+            } as Response;
+          }
+          if (body.method === 'prompts/list' || body.method === 'tools/list') {
+            return {
+              status: 500,
+              json: async () => {
+                throw new SyntaxError('Unexpected token < in JSON');
+              }
+            } as unknown as Response;
+          }
+          return {
+            status: 404,
+            json: async () => ({
+              jsonrpc: '2.0',
+              id: body.id,
+              error: { code: -32601, message: 'Not found' }
+            })
+          } as Response;
+        };
+
+        const scenario = new ServerStatelessScenario();
+        const checks = await scenario.run(
+          testContext('http://mock-stateless-mcp-server.local')
+        );
+
+        const promptsCheck = findCheck(
+          checks,
+          'sep-2575-server-declares-prompts-in-discover'
+        );
+        expect(promptsCheck?.status).toBe('FAILURE');
+        expect(promptsCheck?.errorMessage).toBe(
+          'prompts/list did not return a JSON-RPC response'
+        );
+
+        const capCheck = findCheck(
+          checks,
+          'sep-2575-discover-capabilities-match-handlers'
+        );
+        expect(capCheck?.status).toBe('FAILURE');
+        expect(capCheck?.errorMessage).toBe(
+          'tools/list did not return a JSON-RPC response'
+        );
+      }
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
 });
