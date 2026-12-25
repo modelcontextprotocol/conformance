@@ -1,5 +1,6 @@
 /**
- * A callback endpoint for the webhook-delivery scenario.
+ * A callback endpoint for the webhook-delivery scenario, and for events-webhook
+ * when the server verifies callbacks on subscribe.
  *
  * The scenario needs to be the receiver, not just the subscriber: the
  * signature, the Standard Webhooks headers, the verification challenge and the

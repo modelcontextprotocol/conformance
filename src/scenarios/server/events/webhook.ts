@@ -13,6 +13,11 @@
  * exists only to be a distinct key, so a server may well suspend delivery to
  * it; that is not this scenario's business.
  *
+ * A server that verifies the callback inside `events/subscribe` refuses such a
+ * URL outright. For that server, set `EVENTS_RECEIVER_CA_DIR`: callbacks then
+ * point at an https receiver this scenario runs, and the receiver answers
+ * every challenge.
+ *
  * Rows the principal owns are the awkward ones. The subscription key is
  * `(principal, delivery.url, name, arguments)`, and a run holds exactly one
  * principal: whatever credential the harness was pointed at, or none. So the
@@ -33,6 +38,7 @@ import { untestableCheck } from '../../untestable';
 import {
   EVENTS_EXTENSION_ID,
   EVENTS_CONTROL_SUBSCRIBE_AS,
+  EVENTS_CONTROL_ALLOW_CALLBACK_ORIGIN,
   EVENTS_CONTROL_SUBSCRIPTION_EXISTS,
   EVENTS_CONTROL_RESTART,
   EVENTS_CONTROL_GENERATION,
@@ -68,9 +74,19 @@ import {
   mcpParamChecks,
   paramTarget
 } from './routing-headers';
+import { startReceiver, type Receiver } from './receiver';
+import { receiverTls } from './tls';
 
 /** A callback URL that is syntactically valid and points nowhere in use. */
 const CALLBACK_BASE = 'https://conformance.invalid/mcp-events';
+/**
+ * A folder holding the CA a server under test trusts. When it is set, callbacks
+ * point at an https receiver this scenario runs, so a server that verifies the
+ * endpoint inside `events/subscribe` can complete the handshake. The receiver
+ * takes a port from the OS, because `--suite` runs this scenario alongside
+ * events-webhook-delivery, and that one may hold `EVENTS_RECEIVER_PORT`.
+ */
+const CA_DIR = process.env.EVENTS_RECEIVER_CA_DIR || undefined;
 const DURABILITY_IDS = [
   'sep-3415-ttl-long-grant-retained',
   'sep-3415-ttl-no-expiry-persisted',
@@ -198,9 +214,13 @@ export class EventsWebhookScenario implements ClientScenario {
 
 **Scope**: subscription management only. Signatures, the verification handshake and control envelopes belong to events-webhook-delivery, which needs a reachable callback.
 
+**Callbacks**: \`https://conformance.invalid/mcp-events/...\` by default. A server that verifies the endpoint inside \`events/subscribe\` refuses those, so set \`EVENTS_RECEIVER_CA_DIR\` and start the server trusting its \`ca.pem\`. Callbacks then point at an https receiver the scenario runs.
+
 **The principal is one row's blind spot**: the key is \`(principal, delivery.url, name, arguments)\` and a run holds one principal, so cross-tenant isolation reports untestable rather than passing unexercised.
 
 **Cleanup**: every subscription created here is unsubscribed before the scenario returns.`;
+
+  private callbackBase = CALLBACK_BASE;
 
   async run(ctx: RunContext): Promise<ConformanceCheck[]> {
     return guardScenario(ALL_IDS, () => this.runUnguarded(ctx));
@@ -208,6 +228,7 @@ export class EventsWebhookScenario implements ClientScenario {
 
   private async runUnguarded(ctx: RunContext): Promise<ConformanceCheck[]> {
     const conn = await ctx.connect();
+    let receiver: Receiver | undefined;
     try {
       const capabilities = await conn.discover();
       const caps = isObject(capabilities.capabilities)
@@ -247,6 +268,26 @@ export class EventsWebhookScenario implements ClientScenario {
         );
       }
 
+      if (CA_DIR) {
+        try {
+          receiver = await startReceiver({ tls: await receiverTls(CA_DIR) });
+        } catch (err) {
+          return untestableAll(
+            ALL_IDS,
+            `The receiver's CA could not be loaded from EVENTS_RECEIVER_CA_DIR (${err instanceof Error ? err.message : String(err)}).`
+          );
+        }
+        this.callbackBase = `${receiver.url}/mcp-events`;
+        // The receiver sits on loopback, which a server with SSRF guards
+        // refuses. This scenario grades no SSRF row, so it asks for the one
+        // origin up front. events-webhook-delivery grades the refusal first.
+        if (await hasControl(conn, EVENTS_CONTROL_ALLOW_CALLBACK_ORIGIN)) {
+          await askControl(conn, EVENTS_CONTROL_ALLOW_CALLBACK_ORIGIN, {
+            origin: receiver.url
+          });
+        }
+      }
+
       const checks = await this.webhookChecks(
         conn,
         listed.descriptors,
@@ -259,6 +300,7 @@ export class EventsWebhookScenario implements ClientScenario {
       const durable = await this.durabilityChecks(ctx, conn, name, args);
       return checks.map((c) => durable.get(c.id) ?? c);
     } finally {
+      await receiver?.close();
       await conn.close().catch(() => undefined);
     }
   }
@@ -274,7 +316,7 @@ export class EventsWebhookScenario implements ClientScenario {
     name: string,
     args: Record<string, unknown>
   ): Promise<ConformanceCheck[]> {
-    const url = `${CALLBACK_BASE}/mcp-name-${Date.now()}`;
+    const url = `${this.callbackBase}/mcp-name-${Date.now()}`;
     const checks = await mcpNameChecks(ctx, [
       {
         method: EVENTS_SUBSCRIBE_METHOD,
@@ -310,7 +352,7 @@ export class EventsWebhookScenario implements ClientScenario {
     conn: Connection,
     descriptors: EventDescriptor[]
   ): Promise<ConformanceCheck[]> {
-    const url = `${CALLBACK_BASE}/mcp-param-${Date.now()}`;
+    const url = `${this.callbackBase}/mcp-param-${Date.now()}`;
     const checks = await mcpParamChecks(ctx, descriptors, 'webhook', (n, a) => [
       {
         method: EVENTS_SUBSCRIBE_METHOD,
@@ -365,7 +407,7 @@ export class EventsWebhookScenario implements ClientScenario {
       path: string,
       ttlMs: number | null
     ): Promise<{ id: string; url: string; grant: unknown } | undefined> => {
-      const url = `${CALLBACK_BASE}/${path}-${stamp}`;
+      const url = `${this.callbackBase}/${path}-${stamp}`;
       try {
         const result = await conn.request<SubscribeResult>(
           EVENTS_SUBSCRIBE_METHOD,
@@ -560,7 +602,7 @@ export class EventsWebhookScenario implements ClientScenario {
   ): Promise<ConformanceCheck[]> {
     const checks: ConformanceCheck[] = [];
     const created: Array<{ url: string; name: string }> = [];
-    const url = `${CALLBACK_BASE}/${Date.now()}`;
+    const url = `${this.callbackBase}/${Date.now()}`;
 
     // A server may cap concurrent subscriptions per principal — kitchen-sink
     // allows two per event type — and a run that holds every probe's
@@ -1020,7 +1062,7 @@ export class EventsWebhookScenario implements ClientScenario {
         '`delivery.secret` is REQUIRED. The client supplies the HMAC signing secret; the server never generates one.',
         {
           ...base,
-          delivery: { mode: 'webhook', url: `${CALLBACK_BASE}/no-secret` }
+          delivery: { mode: 'webhook', url: `${this.callbackBase}/no-secret` }
         },
         'A subscribe with no `delivery.secret`'
       )
@@ -1034,7 +1076,7 @@ export class EventsWebhookScenario implements ClientScenario {
           ...base,
           delivery: {
             mode: 'webhook',
-            url: `${CALLBACK_BASE}/bad-prefix`,
+            url: `${this.callbackBase}/bad-prefix`,
             secret: 'not-a-standard-webhooks-secret'
           }
         },
@@ -1051,7 +1093,7 @@ export class EventsWebhookScenario implements ClientScenario {
           ...base,
           delivery: {
             mode: 'webhook',
-            url: `${CALLBACK_BASE}/short-secret`,
+            url: `${this.callbackBase}/short-secret`,
             secret: `whsec_${Buffer.from(new Uint8Array(8)).toString('base64')}`
           }
         },
@@ -1109,7 +1151,7 @@ export class EventsWebhookScenario implements ClientScenario {
         arguments: {},
         delivery: {
           mode: 'webhook',
-          url: `${CALLBACK_BASE}/unsupported`,
+          url: `${this.callbackBase}/unsupported`,
           secret: freshSecret()
         },
         cursor: null
@@ -1188,7 +1230,7 @@ export class EventsWebhookScenario implements ClientScenario {
 
     // Same event, same callback. The principal is the only thing that differs,
     // which is what makes a shared id mean what it means.
-    const url = `${CALLBACK_BASE}/cross-tenant`;
+    const url = `${this.callbackBase}/cross-tenant`;
     const other = { principal: 'conformance-tenant-b', name, url };
 
     const otherId = await askControl(conn, EVENTS_CONTROL_SUBSCRIBE_AS, other);
@@ -1583,7 +1625,10 @@ export class EventsWebhookScenario implements ClientScenario {
     const unknown = await unsubscribe({
       name,
       arguments: args,
-      delivery: { mode: 'webhook', url: `${CALLBACK_BASE}/never-subscribed` }
+      delivery: {
+        mode: 'webhook',
+        url: `${this.callbackBase}/never-subscribed`
+      }
     });
     out.push(
       'error' in unknown

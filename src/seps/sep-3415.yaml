@@ -221,6 +221,9 @@
 #     webhook.ts (events-webhook), 28 rows — sep-3415-subscribe-*,
 #       sep-3415-ttl-*, sep-3415-unsubscribe-*, sep-3415-error-unsupported, and
 #       sep-3415-result-type-complete on the subscribe and unsubscribe results.
+#       Callbacks point at https://conformance.invalid. With
+#       EVENTS_RECEIVER_CA_DIR set they point at an https receiver of its own,
+#       so a server that verifies inside events/subscribe can subscribe them.
 #     webhook-delivery.ts (events-webhook-delivery), 30 rows —
 #       sep-3415-delivery-*, sep-3415-verification-*, sep-3415-ssrf-*,
 #       sep-3415-envelope-* and sep-3415-error-callback-endpoint-error, graded
@@ -267,7 +270,9 @@
 #   writes a new pair when the directory has none. Start the server trusting
 #   `ca.pem`, for example with NODE_EXTRA_CA_CERTS, and it can confirm intent
 #   from the document. EVENTS_RECEIVER_PORT pins the receiver's port, for a
-#   server that allowlists one callback origin.
+#   server that allowlists one callback origin. It applies to
+#   events-webhook-delivery only. events-webhook takes a port from the OS,
+#   since --suite runs the two at once.
 #
 # measured against mcpkit, 2026-09-17, examples/events/kitchen-sink at
 #   `d2950655`: events-discovery 8/11, events-poll 26/29. The poll number was
