@@ -528,7 +528,7 @@ describe('Server scenario negative tests', () => {
     const statusOf = (checks: { id: string; status: string }[], id: string) =>
       checks.find((c) => c.id === id)?.status;
     const run = (url: string) =>
-      new ServerCardScenario().run(testContext(url, DRAFT_PROTOCOL_VERSION));
+      new ServerCardScenario().run(testContext(url, STATELESS));
 
     beforeAll(async () => {
       serverProcess = await startServer(
