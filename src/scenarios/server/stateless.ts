@@ -540,8 +540,19 @@ export class ServerStatelessScenario implements ClientScenario {
           undefined,
           203
         );
+        if (
+          !promptsData ||
+          typeof promptsData !== 'object' ||
+          (promptsData.result === undefined && promptsData.error === undefined)
+        ) {
+          return {
+            error: 'prompts/list did not return a JSON-RPC response',
+            details: { discoverCapabilities, response: promptsData }
+          };
+        }
         const methodExists =
-          promptsData?.result?.prompts || promptsData?.error?.code !== -32601;
+          Array.isArray(promptsData.result?.prompts) ||
+          promptsData.error?.code !== -32601;
 
         if (methodExists && !discoverCapabilities.prompts) {
           return {
@@ -592,7 +603,17 @@ export class ServerStatelessScenario implements ClientScenario {
               details: { response: toolsData }
             };
         } else {
-          if (toolsData?.error?.code !== -32601)
+          if (
+            !toolsData ||
+            typeof toolsData !== 'object' ||
+            (toolsData.result === undefined && toolsData.error === undefined)
+          ) {
+            return {
+              error: 'tools/list did not return a JSON-RPC response',
+              details: { response: toolsData }
+            };
+          }
+          if (toolsData.error?.code !== -32601)
             return {
               error:
                 'Did not advertise tools capability but tools/list did not yield -32601',
