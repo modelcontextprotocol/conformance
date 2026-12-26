@@ -113,8 +113,9 @@ import {
 import {
   authScenariosList,
   backcompatScenariosList,
-  extensionScenariosList
+  extensionScenariosList as authExtensions
 } from './client/auth/index';
+import { CallStatementRecoveryScenario } from './client/call-statement-recovery';
 import { listMetadataScenarios } from './client/auth/discovery-metadata';
 import { AuthorizationServerMetadataEndpointScenario } from './authorization-server/authorization-server-metadata';
 import { AuthorizationCodeGrantScenario } from './authorization-server/authorization-code-grant';
@@ -316,6 +317,11 @@ export const clientScenariosForAuthorizationServer = new Map<
     scenario
   ])
 );
+
+const extensionScenariosList: Scenario[] = [
+  ...authExtensions,
+  new CallStatementRecoveryScenario()
+];
 
 // All client test scenarios (core + backcompat + extensions)
 const scenariosList: Scenario[] = [
