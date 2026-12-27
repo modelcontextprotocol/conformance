@@ -4,9 +4,54 @@ import { Command, Option } from 'commander';
 import { SdkConfig, resolveConfigForSpec } from './config';
 import { parseSdkSpec, ensureCheckout } from './checkout';
 import { lookupBuiltinConfig, knownSdkNames } from './known-sdks';
-import { resolveSpecVersion } from '../scenarios';
+import {
+  defaultSpecVersionFor,
+  getClientScenario,
+  getScenario,
+  listSuite,
+  planDefaultRun,
+  resolveSpecVersion
+} from '../scenarios';
+import { LATEST_SPEC_VERSION, type SpecVersion } from '../types';
 
 type Mode = 'client' | 'server';
+
+/** Suite an `sdk` run uses when none is named. */
+function defaultSuite(mode: Mode): string {
+  // Server: `active` excludes pending and draft-only scenarios. It is the
+  // suite tiering runs, and avoids surfacing intentionally-deferred
+  // `pending` scenarios.
+  return mode === 'client' ? 'all' : 'active';
+}
+
+/**
+ * The revision a run targets when nothing names one. Mirrors what the
+ * `client` / `server` command does with no `--spec-version`, so the SDK
+ * invocation is resolved for the wire the run will actually speak: a single
+ * scenario's own default (one removed before the latest release runs at the
+ * last revision that has it), or for a suite the latest release, unless the
+ * whole suite lives at one other revision (see planDefaultRun).
+ */
+export function impliedSpecVersion(
+  mode: Mode,
+  selection: { scenario?: string; suite?: string } = {}
+): SpecVersion {
+  if (selection.scenario) {
+    const scenario =
+      mode === 'client'
+        ? getScenario(selection.scenario)
+        : getClientScenario(selection.scenario);
+    return scenario
+      ? defaultSpecVersionFor(scenario.source)
+      : LATEST_SPEC_VERSION;
+  }
+  const suite = (selection.suite ?? defaultSuite(mode)).toLowerCase();
+  const scenarios = listSuite(mode, suite);
+  return (
+    (scenarios && planDefaultRun(scenarios, mode).specVersion) ??
+    LATEST_SPEC_VERSION
+  );
+}
 
 export function execShell(command: string, cwd: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -194,7 +239,7 @@ export function createSdkCommand(): Command {
     .option('-o, --output <dir>', 'Output directory (passed through)')
     .option(
       '--spec-version <version>',
-      'Spec version to target (passed through; defaults to the SDK config)'
+      "Spec version to target (passed through). Defaults to the SDK config's, else to what the client/server command targets with no version: the latest release for a suite, a single scenario's own revision"
     )
     .option(
       '--requirements <revision>',
@@ -223,7 +268,7 @@ export function createSdkCommand(): Command {
         // The targeted spec version (explicit flag wins over the per-SDK
         // default) selects that version's specOverrides entry, so version-
         // specific invocations live in config instead of copy-paste flags.
-        // 'draft' resolves to its dated alias so overlay keys stay canonical.
+        // A 'draft' run looks up the overlay for the draft's wire version.
         if (
           options.requirements &&
           (options.specVersion || options.suite || options.scenario)
@@ -241,7 +286,18 @@ export function createSdkCommand(): Command {
         const specVersion: string | undefined = requestedSpec
           ? resolveSpecVersion(requestedSpec)
           : undefined;
-        const builtinConfig = resolveConfigForSpec(baseConfig, specVersion);
+        // With no version named, the child run still targets one (see
+        // impliedSpecVersion); resolve the overlay for it so e.g. go-sdk and
+        // csharp-sdk start their stateless server for a default run. The
+        // child is still invoked without --spec-version.
+        const builtinConfig = resolveConfigForSpec(
+          baseConfig,
+          specVersion ??
+            impliedSpecVersion(mode, {
+              scenario: options.scenario,
+              suite: options.suite
+            })
+        );
 
         // The built-in entry may be an alias (e.g. typescript-sdk-v1): honor its
         // `repo` (real clone target) and `defaultRef` (branch when no @ref given).
@@ -303,7 +359,7 @@ export function createSdkCommand(): Command {
               scenario: options.scenario,
               suite: options.requirements
                 ? undefined
-                : (options.suite ?? 'all'),
+                : (options.suite ?? defaultSuite(mode)),
               timeout: options.timeout,
               verbose: options.verbose,
               output,
@@ -327,12 +383,9 @@ export function createSdkCommand(): Command {
             serverUrl,
             ...passThrough({
               scenario: options.scenario,
-              // Default to the `active` suite (excludes pending/draft) — the same
-              // suite tiering runs, and the most reasonable default to avoid
-              // surfacing intentionally-deferred `pending` scenarios.
               suite: options.requirements
                 ? undefined
-                : (options.suite ?? 'active'),
+                : (options.suite ?? defaultSuite(mode)),
               verbose: options.verbose,
               output,
               specVersion,

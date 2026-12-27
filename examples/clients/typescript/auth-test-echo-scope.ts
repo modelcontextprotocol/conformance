@@ -3,8 +3,6 @@
  * scope from the challenge (does not accumulate previously-granted scopes).
  * Expected to trigger sep-2350-scope-union-on-reauth = WARNING.
  */
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
   auth,
   extractWWWAuthenticateParams
@@ -13,6 +11,7 @@ import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { withOAuthRetry } from './helpers/withOAuthRetry';
 import { ConformanceOAuthProvider } from './helpers/ConformanceOAuthProvider';
 import { runAsCli } from './helpers/cliRunner';
+import { connectMcp } from './helpers/mcpSession';
 
 // handle401 variant that ECHOES the challenge scope verbatim (no SEP-2350 union).
 const handle401EchoScope = async (
@@ -41,22 +40,17 @@ const handle401EchoScope = async (
 };
 
 export async function runClient(serverUrl: string): Promise<void> {
-  const client = new Client(
-    { name: 'auth-test-echo-scope', version: '1.0.0' },
-    { capabilities: {} }
-  );
   const oauthFetch = withOAuthRetry(
     'auth-test-echo-scope',
     new URL(serverUrl),
     handle401EchoScope
   )(fetch);
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
+  const session = await connectMcp(serverUrl, 'auth-test-echo-scope', {
     fetch: oauthFetch
   });
-  await client.connect(transport);
-  await client.listTools();
-  await client.callTool({ name: 'test-tool', arguments: {} });
-  await transport.close();
+  await session.listTools();
+  await session.callTool('test-tool');
+  await session.close();
 }
 
 runAsCli(runClient, import.meta.url, 'auth-test-echo-scope <server-url>');

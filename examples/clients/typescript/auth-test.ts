@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { withOAuthRetry, handle401 } from './helpers/withOAuthRetry';
 import { runAsCli } from './helpers/cliRunner';
+import { connectMcp } from './helpers/mcpSession';
 import { logger } from './helpers/logger';
 
 /**
@@ -18,11 +17,6 @@ const CIMD_CLIENT_METADATA_URL =
  * Well-behaved auth client that follows all OAuth protocols correctly.
  */
 export async function runClient(serverUrl: string): Promise<void> {
-  const client = new Client(
-    { name: 'test-auth-client', version: '1.0.0' },
-    { capabilities: {} }
-  );
-
   const oauthFetch = withOAuthRetry(
     'test-auth-client',
     new URL(serverUrl),
@@ -30,20 +24,18 @@ export async function runClient(serverUrl: string): Promise<void> {
     CIMD_CLIENT_METADATA_URL
   )(fetch);
 
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
+  const session = await connectMcp(serverUrl, 'test-auth-client', {
     fetch: oauthFetch
   });
-
-  await client.connect(transport);
   logger.debug('✅ Successfully connected to MCP server');
 
-  await client.listTools();
+  await session.listTools();
   logger.debug('✅ Successfully listed tools');
 
-  await client.callTool({ name: 'test-tool', arguments: {} });
+  await session.callTool('test-tool');
   logger.debug('✅ Successfully called tool');
 
-  await transport.close();
+  await session.close();
   logger.debug('✅ Connection closed successfully');
 }
 

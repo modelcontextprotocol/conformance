@@ -1,8 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { testScenarioContext } from '../../mock-server/testing';
-import { withRequiredDraftResultFields } from '../../mock-server';
+import {
+  DEFAULT_TEST_SPEC_VERSION,
+  testScenarioContext
+} from '../../mock-server/testing';
+import { withRequiredResultFields } from '../../mock-server';
 import { wireSchemaErrors } from '../../validation/wire-schema';
-import { DRAFT_PROTOCOL_VERSION } from '../../types';
+// Stateless-lifecycle tests pin the first stateless release.
+const STATELESS = '2026-07-28' as const;
 import { HttpStandardHeadersScenario } from './http-standard-headers';
 import {
   HttpCustomHeadersScenario,
@@ -25,7 +29,7 @@ import { SkillsVerificationScenario } from './skills/verification';
  */
 
 const meta = {
-  'io.modelcontextprotocol/protocolVersion': DRAFT_PROTOCOL_VERSION,
+  'io.modelcontextprotocol/protocolVersion': STATELESS,
   'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1.0' },
   'io.modelcontextprotocol/clientCapabilities': {}
 };
@@ -51,7 +55,7 @@ const CACHEABLE_FIELDS = {
 
 const DISCOVER_FIELDS = {
   ...CACHEABLE_FIELDS,
-  supportedVersions: [DRAFT_PROTOCOL_VERSION]
+  supportedVersions: [STATELESS]
 };
 
 describe('hand-rolled mock servers serve server/discover (2026-07-28)', () => {
@@ -87,7 +91,7 @@ describe('hand-rolled mock servers serve server/discover (2026-07-28)', () => {
     it(`${c.name} returns a valid DiscoverResult`, async () => {
       const scenario = c.make();
       const { serverUrl } = await scenario.start(
-        testScenarioContext(DRAFT_PROTOCOL_VERSION)
+        testScenarioContext(STATELESS)
       );
       try {
         const { status, body } = await post(
@@ -98,7 +102,7 @@ describe('hand-rolled mock servers serve server/discover (2026-07-28)', () => {
             method: 'server/discover',
             params: { _meta: meta }
           },
-          { 'mcp-protocol-version': DRAFT_PROTOCOL_VERSION }
+          { 'mcp-protocol-version': STATELESS }
         );
         expect(status).toBe(200);
         expect(body.result).toMatchObject({
@@ -114,11 +118,9 @@ describe('hand-rolled mock servers serve server/discover (2026-07-28)', () => {
 });
 
 describe('http-standard-headers mock results (2026-07-28)', () => {
-  it('carries the draft-required result members on every handled method', async () => {
+  it('carries the 2026-07-28-required result members on every handled method', async () => {
     const scenario = new HttpStandardHeadersScenario();
-    const { serverUrl } = await scenario.start(
-      testScenarioContext(DRAFT_PROTOCOL_VERSION)
-    );
+    const { serverUrl } = await scenario.start(testScenarioContext(STATELESS));
     try {
       const cases: Array<{
         method: string;
@@ -186,9 +188,7 @@ describe('generic fallback answers unrouted list methods schema-valid (#474)', (
   // scenario's header checks ran.
   it('http-standard-headers answers resources/templates/list with a valid empty result', async () => {
     const scenario = new HttpStandardHeadersScenario();
-    const { serverUrl } = await scenario.start(
-      testScenarioContext(DRAFT_PROTOCOL_VERSION)
-    );
+    const { serverUrl } = await scenario.start(testScenarioContext(STATELESS));
     try {
       const { status, body } = await post(
         serverUrl,
@@ -206,11 +206,7 @@ describe('generic fallback answers unrouted list methods schema-valid (#474)', (
         resourceTemplates: []
       });
       expect(
-        wireSchemaErrors(
-          DRAFT_PROTOCOL_VERSION,
-          body,
-          'resources/templates/list'
-        )
+        wireSchemaErrors(STATELESS, body, 'resources/templates/list')
       ).toEqual([]);
     } finally {
       await scenario.stop();
@@ -256,7 +252,7 @@ describe('generic fallback answers unrouted list methods schema-valid (#474)', (
     it(`${s.name} answers unrouted list methods with valid empty results`, async () => {
       const scenario = s.make();
       const { serverUrl } = await scenario.start(
-        testScenarioContext(DRAFT_PROTOCOL_VERSION)
+        testScenarioContext(STATELESS)
       );
       try {
         let id = 1;
@@ -268,10 +264,7 @@ describe('generic fallback answers unrouted list methods schema-valid (#474)', (
           );
           expect(status, method).toBe(200);
           expect(body.result[listMember.get(method)!], method).toEqual([]);
-          expect(
-            wireSchemaErrors(DRAFT_PROTOCOL_VERSION, body, method),
-            method
-          ).toEqual([]);
+          expect(wireSchemaErrors(STATELESS, body, method), method).toEqual([]);
           if (method === 'tasks/list') {
             expect(wireSchemaErrors('2025-11-25', body, method)).toEqual([]);
           }
@@ -290,7 +283,7 @@ describe('generic fallback answers unrouted list methods schema-valid (#474)', (
     it(`${s.name} answers Object.prototype-colliding method names with a valid generic result`, async () => {
       const scenario = s.make();
       const { serverUrl } = await scenario.start(
-        testScenarioContext(DRAFT_PROTOCOL_VERSION)
+        testScenarioContext(STATELESS)
       );
       try {
         let id = 1;
@@ -307,10 +300,7 @@ describe('generic fallback answers unrouted list methods schema-valid (#474)', (
           );
           expect(status, method).toBe(200);
           expect(body.result, method).toEqual({ resultType: 'complete' });
-          expect(
-            wireSchemaErrors(DRAFT_PROTOCOL_VERSION, body, method),
-            method
-          ).toEqual([]);
+          expect(wireSchemaErrors(STATELESS, body, method), method).toEqual([]);
         }
       } finally {
         await scenario.stop();
@@ -325,10 +315,10 @@ describe('generic fallback answers unrouted list methods schema-valid (#474)', (
     const preFix = {
       jsonrpc: '2.0',
       id: 1,
-      result: withRequiredDraftResultFields('resources/templates/list', {})
+      result: withRequiredResultFields('resources/templates/list', {})
     };
     const errors = wireSchemaErrors(
-      DRAFT_PROTOCOL_VERSION,
+      STATELESS,
       preFix,
       'resources/templates/list'
     );
@@ -339,11 +329,9 @@ describe('generic fallback answers unrouted list methods schema-valid (#474)', (
 });
 
 describe('http-custom-headers mock results (2026-07-28)', () => {
-  it('carries the draft-required result members', async () => {
+  it('carries the 2026-07-28-required result members', async () => {
     const scenario = new HttpCustomHeadersScenario();
-    const { serverUrl } = await scenario.start(
-      testScenarioContext(DRAFT_PROTOCOL_VERSION)
-    );
+    const { serverUrl } = await scenario.start(testScenarioContext(STATELESS));
     try {
       const list = await post(serverUrl, {
         jsonrpc: '2.0',
@@ -374,11 +362,9 @@ describe('http-custom-headers mock results (2026-07-28)', () => {
 });
 
 describe('http-invalid-tool-headers mock results (2026-07-28)', () => {
-  it('carries the draft-required result members', async () => {
+  it('carries the 2026-07-28-required result members', async () => {
     const scenario = new HttpInvalidToolHeadersScenario();
-    const { serverUrl } = await scenario.start(
-      testScenarioContext(DRAFT_PROTOCOL_VERSION)
-    );
+    const { serverUrl } = await scenario.start(testScenarioContext(STATELESS));
     try {
       const list = await post(serverUrl, {
         jsonrpc: '2.0',
@@ -402,12 +388,10 @@ describe('http-invalid-tool-headers mock results (2026-07-28)', () => {
 });
 
 describe('request-metadata mock results (2026-07-28)', () => {
-  it('carries the draft-required result members after the simulated rejection', async () => {
+  it('carries the 2026-07-28-required result members after the simulated rejection', async () => {
     const scenario = new RequestMetadataScenario();
-    const { serverUrl } = await scenario.start(
-      testScenarioContext(DRAFT_PROTOCOL_VERSION)
-    );
-    const headers = { 'MCP-Protocol-Version': DRAFT_PROTOCOL_VERSION };
+    const { serverUrl } = await scenario.start(testScenarioContext(STATELESS));
+    const headers = { 'MCP-Protocol-Version': STATELESS };
     try {
       // The first request is always answered with the simulated -32022
       // rejection (retry probe); results are served from the second on.
@@ -472,11 +456,9 @@ describe('request-metadata mock results (2026-07-28)', () => {
 });
 
 describe('sep-2322-client-request-state mock results (2026-07-28)', () => {
-  it('carries the draft-required result members on conformant results and keeps the deliberate omission', async () => {
+  it('carries the 2026-07-28-required result members on conformant results and keeps the deliberate omission', async () => {
     const scenario = new MRTRClientScenario();
-    const { serverUrl } = await scenario.start(
-      testScenarioContext(DRAFT_PROTOCOL_VERSION)
-    );
+    const { serverUrl } = await scenario.start(testScenarioContext(STATELESS));
     try {
       const list = await post(serverUrl, {
         jsonrpc: '2.0',
@@ -531,34 +513,34 @@ describe('sep-2322-client-request-state mock results (2026-07-28)', () => {
   });
 });
 
-describe('sep-2640 skills client mock results', () => {
-  const skillsScenarios: Array<{
-    name: string;
-    make: () => BaseHttpScenario;
-  }> = [
-    {
-      name: 'sep-2640-client-no-prefetch',
-      make: () => new SkillsNoPrefetchScenario()
-    },
-    {
-      name: 'sep-2640-client-verify-digest',
-      make: () => new SkillsVerificationScenario('digest')
-    },
-    {
-      name: 'sep-2640-client-verify-size',
-      make: () => new SkillsVerificationScenario('size')
-    },
-    {
-      name: 'sep-2640-client-verify-frontmatter',
-      make: () => new SkillsVerificationScenario('frontmatter')
-    }
-  ];
+const skillsScenarios: Array<{
+  name: string;
+  make: () => BaseHttpScenario;
+}> = [
+  {
+    name: 'sep-2640-client-no-prefetch',
+    make: () => new SkillsNoPrefetchScenario()
+  },
+  {
+    name: 'sep-2640-client-verify-digest',
+    make: () => new SkillsVerificationScenario('digest')
+  },
+  {
+    name: 'sep-2640-client-verify-size',
+    make: () => new SkillsVerificationScenario('size')
+  },
+  {
+    name: 'sep-2640-client-verify-frontmatter',
+    make: () => new SkillsVerificationScenario('frontmatter')
+  }
+];
 
+describe('sep-2640 skills client mock results', () => {
   for (const s of skillsScenarios) {
-    it(`${s.name} carries the draft-required members on skills/list and resources/read`, async () => {
+    it(`${s.name} carries the 2026-07-28-required members on skills/list and resources/read`, async () => {
       const scenario = s.make();
       const { serverUrl } = await scenario.start(
-        testScenarioContext(DRAFT_PROTOCOL_VERSION)
+        testScenarioContext(STATELESS)
       );
       try {
         let id = 1;
@@ -575,51 +557,85 @@ describe('sep-2640 skills client mock results', () => {
               params: { ...params, _meta: meta }
             },
             {
-              'mcp-protocol-version': DRAFT_PROTOCOL_VERSION,
+              'mcp-protocol-version': STATELESS,
               'Mcp-Method': method
             }
           );
           expect(status, method).toBe(200);
           expect(body.result, method).toMatchObject(CACHEABLE_FIELDS);
           if (method === 'resources/read') {
-            expect(
-              wireSchemaErrors(DRAFT_PROTOCOL_VERSION, body, method),
-              method
-            ).toEqual([]);
+            expect(wireSchemaErrors(STATELESS, body, method), method).toEqual(
+              []
+            );
           }
         }
       } finally {
         await scenario.stop();
       }
     });
-
-    // The runner hands these scenarios' clients 2025-11-25 unless
-    // --spec-version says otherwise, and the extension has no 2026-07-28
-    // dependency, so the mock answers at the version the client asked for.
-    it(`${s.name} answers initialize at the requested protocol version`, async () => {
-      const scenario = s.make();
-      const { serverUrl } = await scenario.start(testScenarioContext());
-      try {
-        let id = 1;
-        for (const protocolVersion of ['2025-11-25', DRAFT_PROTOCOL_VERSION]) {
-          const { status, body } = await post(serverUrl, {
-            jsonrpc: '2.0',
-            id: id++,
-            method: 'initialize',
-            params: {
-              protocolVersion,
-              capabilities: {},
-              clientInfo: { name: 'test', version: '1.0' }
-            }
-          });
-          expect(status, protocolVersion).toBe(200);
-          expect(body.result.protocolVersion, protocolVersion).toBe(
-            protocolVersion
-          );
-        }
-      } finally {
-        await scenario.stop();
-      }
-    });
   }
+});
+
+// Every BaseHttpScenario mock that serves the legacy `initialize` answers it
+// the same way, whatever revision the run targets: a stateful client gets
+// the version it asked for, and a stateless version (not negotiable through
+// initialize) is answered with the newest version that has the handshake.
+describe('initialize on the hand-rolled client-scenario mocks', () => {
+  const mocks: Array<{ name: string; make: () => BaseHttpScenario }> = [
+    {
+      name: 'http-standard-headers',
+      make: () => new HttpStandardHeadersScenario()
+    },
+    {
+      name: 'http-custom-headers',
+      make: () => new HttpCustomHeadersScenario()
+    },
+    {
+      name: 'http-invalid-tool-headers',
+      make: () => new HttpInvalidToolHeadersScenario()
+    },
+    ...skillsScenarios
+  ];
+
+  describe.each([DEFAULT_TEST_SPEC_VERSION, STATELESS])(
+    'in a %s run',
+    (runVersion) => {
+      it.each(mocks)(
+        '$name negotiates among the stateful versions',
+        async ({ make }) => {
+          const scenario = make();
+          const { serverUrl } = await scenario.start(
+            testScenarioContext(runVersion)
+          );
+          try {
+            let id = 1;
+            for (const [requested, answered] of [
+              ['2025-06-18', '2025-06-18'],
+              ['2025-11-25', '2025-11-25'],
+              [STATELESS, '2025-11-25']
+            ]) {
+              const { status, body } = await post(
+                serverUrl,
+                {
+                  jsonrpc: '2.0',
+                  id: id++,
+                  method: 'initialize',
+                  params: {
+                    protocolVersion: requested,
+                    capabilities: {},
+                    clientInfo: { name: 'test', version: '1.0' }
+                  }
+                },
+                { 'Mcp-Method': 'initialize' }
+              );
+              expect(status, requested).toBe(200);
+              expect(body.result.protocolVersion, requested).toBe(answered);
+            }
+          } finally {
+            await scenario.stop();
+          }
+        }
+      );
+    }
+  );
 });
