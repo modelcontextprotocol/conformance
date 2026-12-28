@@ -11,6 +11,12 @@ vi.mock('../authorization-server/auth/helpers/createCallbackServer', () => ({
   startCallbackServer: vi.fn()
 }));
 
+// The authorization endpoint probes have their own tests
+// (authorization-endpoint-probes*.test.ts); here they add no checks.
+vi.mock('./authorization-endpoint-probes', () => ({
+  runAuthorizationEndpointProbes: vi.fn().mockResolvedValue([])
+}));
+
 const mockedRequest = vi.mocked(request);
 const mockedStartCallbackServer = vi.mocked(startCallbackServer);
 
