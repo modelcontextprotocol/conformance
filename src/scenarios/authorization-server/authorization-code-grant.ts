@@ -231,13 +231,23 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
     const authMethods: string[] =
       metadata.token_endpoint_auth_methods_supported ?? ['client_secret_basic'];
 
-    if (!options.clientSecret || authMethods.includes('none')) {
+    // If the `clientSecret` option is not set, treat it as a public client.
+    if (!options.clientSecret) {
       return 'none';
+    }
+    if (authMethods.includes('client_secret_basic')) {
+      return 'client_secret_basic';
     }
     if (authMethods.includes('client_secret_post')) {
       return 'client_secret_post';
     }
-    if (authMethods.includes('client_secret_basic')) {
+    // If the only supported method is 'none' and the `clientSecret` option is set,
+    // fall back to 'client_secret_basic'.
+    if (authMethods.length === 1 && authMethods[0] === 'none') {
+      console.warn(
+        "WARN: `clientSecret` option is set but the authorization server only supports 'none' in token_endpoint_auth_methods_supported. " +
+          "Falling back to 'client_secret_basic'."
+      );
       return 'client_secret_basic';
     }
     // client_secret_jwt / private_key_jwt / tls_client_auth are not yet
