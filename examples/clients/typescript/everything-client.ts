@@ -42,6 +42,7 @@ import {
 import { ConformanceOAuthProvider } from './helpers/ConformanceOAuthProvider.js';
 import { runClient as issValidationClient } from './auth-test-iss-validation.js';
 import { runClient as dpopClient } from './auth-test-dpop.js';
+import { runClient as extensionPointsClient } from './extension-points.js';
 import { logger } from './helpers/logger.js';
 import {
   connectMcp,
@@ -1070,6 +1071,12 @@ export async function runWifJwtBearer(serverUrl: string): Promise<void> {
 }
 
 registerScenario('auth/wif-jwt-bearer', runWifJwtBearer);
+
+// ============================================================================
+// SDK extension points (SEP-3371)
+// ============================================================================
+
+registerScenario('sep-3371-client-extension-points', extensionPointsClient);
 
 // ============================================================================
 // Main entry point

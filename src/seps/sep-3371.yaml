@@ -1,0 +1,81 @@
+# SEP-3371 changes no specification page, so the rows quote the SEP itself.
+# Severities are the Tier 1 ones. For other SDKs the SEP reads each MUST as a
+# SHOULD. Each check is emitted by both the server and the client scenario.
+# tools/call and notifications/progress stand in for the core methods. Client
+# middleware has to see an input_required result, but not to produce one.
+sep: 3371
+spec_url: https://modelcontextprotocol.io/seps/3371-sdk-extension-points
+requirements:
+  - check: sep-3371-multiple-extensions
+    text: 'SDKs MUST let applications enable multiple independently packaged extensions on the same client or server'
+  - check: sep-3371-declare-capability
+    text: 'An extension MUST be able to declare its entry and settings in that map as part of registration.'
+  - check: sep-3371-read-peer-capabilities
+    text: "Extension code MUST be able to read the peer's capabilities wherever the SDK already makes them available, such as discovery, initialization, or request context."
+  - check: sep-3371-custom-requests
+    text: 'SDKs MUST let extensions register handlers for custom requests and notifications, and send them'
+  - check: sep-3371-custom-notifications
+    text: 'SDKs MUST let extensions register handlers for custom requests and notifications, and send them'
+  - check: sep-3371-middleware-requests
+    text: 'SDKs MUST let applications and extensions add middleware that covers core and custom requests, responses, and notifications, in both directions.'
+  - check: sep-3371-middleware-notifications
+    text: 'SDKs MUST let applications and extensions add middleware that covers core and custom requests, responses, and notifications, in both directions.'
+  - check: sep-3371-middleware-early-return
+    text: 'Act before and after downstream processing, or return early without calling it. / SDKs MUST provide each of these.'
+  - check: sep-3371-middleware-modify-payload
+    text: 'Modify or replace a payload, with any outcome the method contract allows, including supported intermediate results and follow-up exchanges. / SDKs MUST provide each of these.'
+  - check: sep-3371-middleware-intermediate-results
+    text: 'Modify or replace a payload, with any outcome the method contract allows, including supported intermediate results and follow-up exchanges. / SDKs MUST provide each of these.'
+  - check: sep-3371-middleware-edit-meta
+    text: "Add, update, and remove `_meta` entries, including on nested objects, within the protocol's rules for reserved keys. Changes MUST reach downstream middleware and the recipient"
+  - check: sep-3371-preserve-unknown-meta
+    text: 'the SDK MUST preserve `_meta` entries it does not recognise.'
+  - check: sep-3371-middleware-context
+    text: 'Use the context the SDK already exposes, such as authentication, cancellation, or peer capabilities. / SDKs MUST provide each of these.'
+  - check: sep-3371-middleware-suppress-notification
+    text: 'Forward or suppress a notification, where the protocol permits, without ending the surrounding operation. / SDKs MUST provide each of these.'
+  - check: sep-3371-middleware-streams
+    text: 'Middleware MUST be able to act on each message as it is produced or consumed, not only on a final result. Adding middleware MUST NOT change delivery order, cancellation, or error propagation, or force buffering of the whole stream.'
+  - check: sep-3371-middleware-cancellation
+    text: 'Adding middleware MUST NOT change delivery order, cancellation, or error propagation, or force buffering of the whole stream.'
+  - check: sep-3371-middleware-error-propagation
+    text: 'Adding middleware MUST NOT change delivery order, cancellation, or error propagation, or force buffering of the whole stream.'
+  - check: sep-3371-middleware-cleanup
+    text: "When processing completes, fails, is cancelled, or stops early, the SDK MUST end middleware through the language's normal cleanup mechanisms rather than detaching or leaking it."
+  - check: sep-3371-middleware-order
+    text: 'Applications MUST have a way to determine the relative order of middleware from application code and from each extension. / The resulting order MUST be deterministic'
+
+  - text: 'External packages MUST be able to use the extension points through documented public APIs, without an SDK fork, an SDK-owned allowlist, or an organisation-managed namespace or publishing access.'
+    excluded: 'A peer cannot tell which APIs a fixture was built on'
+  - text: 'Applications and extension setup code MUST be able to tell which extensions are registered before messages are processed.'
+    excluded: 'Property of the SDK API; not observable by a peer'
+  - text: 'If an extension or any of its contributions cannot be registered, the SDK MUST report an error and MUST NOT process messages with that extension partially installed.'
+    excluded: 'Triggered by local setup that a peer cannot cause or see; a compliant SDK may refuse to compile or start'
+  - text: "These extension points MUST follow the SDK's existing public API stability and versioning policies."
+    excluded: 'Release policy; not observable by a peer'
+  - text: 'Setup failures MUST prevent the affected extension from becoming active.'
+    excluded: 'Triggered by local setup that a peer cannot cause or see; a compliant SDK may refuse to compile or start'
+  - text: '[SDKs] MUST reject a duplicate extension identifier.'
+    excluded: 'Triggered by local setup that a peer cannot cause or see; a compliant SDK may refuse to compile or start'
+  - text: 'A dependency MUST NOT be considered unmet only because it was registered or enabled after the extension that requires it.'
+    excluded: 'Depends on local setup order, which a peer cannot cause or see'
+  - text: 'If a dependency is unmet, the SDK MUST report an error that names the extension and the requirement, and MUST NOT run the extension.'
+    excluded: 'Triggered by local setup that a peer cannot cause or see; a compliant SDK may refuse to compile or start'
+  - text: 'SDKs MUST let extensions register handlers [...] with typed or validated parameters and results in whatever form fits the language.'
+    excluded: 'Static types satisfy this, and a peer cannot observe them'
+  - text: "SDKs MUST reject an extension's registration that reuses a registered method name, whether as a request or a notification, including core method names."
+    excluded: 'Triggered by local setup that a peer cannot cause or see; a compliant SDK may refuse to compile or start'
+  - text: "The extension points in this SEP MUST NOT let an extension change a registered method's types."
+    excluded: 'Property of the SDK API; not observable by a peer'
+  - text: 'The resulting order MUST be [...] documented, including how ties are broken and where middleware runs relative to parsing, validation, dispatch, and serialization.'
+    excluded: 'Documentation; not observable by a peer'
+  - text: "An extension MUST NOT be able to remove or reorder another extension's or the application's middleware."
+    excluded: 'Property of the SDK API; not observable by a peer'
+  - text: 'Where an extension does [expose named insertion points], applications MUST be able to place middleware at those points.'
+    excluded: 'Property of the SDK API; not observable by a peer'
+  - text: "SDKs MUST document each extension point, with the APIs that provide it and their ordering rules, in one place reachable from the SDK's main documentation."
+    excluded: 'Documentation; not observable by a peer'
+  - text: 'SDKs MUST document which extension point SEPs they implement, by SEP number, for each role, client and server.'
+    excluded: 'Documentation; not observable by a peer'
+  - text: 'SDKs SHOULD document how to package an extension, declare SDK compatibility, and enable it in an application.'
+    excluded: 'Documentation; not observable by a peer'

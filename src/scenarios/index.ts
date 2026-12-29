@@ -127,6 +127,8 @@ import {
 } from './client/http-custom-headers';
 import { JsonSchemaRefDerefScenario } from './client/json-schema-ref-deref';
 import { JsonSchema2020_12PreservationScenario } from './client/json-schema-2020-12-preservation';
+import { ClientExtensionPointsScenario } from './client/extension-points';
+import { ServerExtensionPointsScenario } from './server/extension-points';
 
 // Pending client scenarios (not yet fully tested/implemented)
 const pendingClientScenariosList: ClientScenario[] = [
@@ -267,7 +269,10 @@ const allClientScenariosList: ClientScenario[] = [
   new InputRequiredResultTamperedStateScenario(),
   new InputRequiredResultCapabilityCheckScenario(),
   new InputRequiredResultIgnoreExtraParamsScenario(),
-  new InputRequiredResultValidateInputScenario()
+  new InputRequiredResultValidateInputScenario(),
+
+  // SDK extension points (SEP-3371)
+  new ServerExtensionPointsScenario()
 ];
 
 // Scenarios that test requirements introduced in the in-progress draft spec
@@ -348,7 +353,10 @@ const scenariosList: Scenario[] = [
   new SkillsNoPrefetchScenario(),
   new SkillsVerificationScenario('digest'),
   new SkillsVerificationScenario('size'),
-  new SkillsVerificationScenario('frontmatter')
+  new SkillsVerificationScenario('frontmatter'),
+
+  // SDK extension points (SEP-3371)
+  new ClientExtensionPointsScenario()
 ];
 
 // Core scenarios (tier 1 requirements)

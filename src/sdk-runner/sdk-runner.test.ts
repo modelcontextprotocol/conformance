@@ -268,10 +268,8 @@ describe('resolveConfigForSpec', () => {
     expect(impliedSpecVersion('client', { suite: 'backcompat' })).toBe(
       '2025-03-26'
     );
-    // Empty today, and an unknown suite is the child command's error.
-    expect(impliedSpecVersion('server', { suite: 'draft' })).toBe(
-      LATEST_SPEC_VERSION
-    );
+    expect(impliedSpecVersion('server', { suite: 'draft' })).toBe('draft');
+    // An unknown suite is the child command's error.
     expect(impliedSpecVersion('client', { suite: 'nope' })).toBe(
       LATEST_SPEC_VERSION
     );
