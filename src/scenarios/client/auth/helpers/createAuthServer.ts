@@ -214,6 +214,31 @@ export interface AuthServerOptions {
    * nonce is accepted. Used to exercise the client's nonce handling.
    */
   dpopRequireNonce?: boolean;
+  /**
+   * PKCE validation at the authorization endpoint — opt-in;
+   * absent -> every authorization request is granted a code.
+   * Used by the authorization-server negative PKCE scenario's tests:
+   *  - 'enforce'                       — reject a missing code_challenge and a
+   *    code_challenge_method outside codeChallengeMethodsSupported with
+   *    error=invalid_request + error_description (OAuth 2.1 §4.1.2.1)
+   *  - 'allow-missing-code-challenge'  — as 'enforce', but grant a code when
+   *    code_challenge is missing
+   *  - 'allow-unsupported-method'      — as 'enforce', but grant a code for an
+   *    unsupported code_challenge_method
+   *  - 'wrong-error-code'              — as 'enforce', but reject with
+   *    error=access_denied instead of invalid_request
+   *  - 'no-error-description'          — as 'enforce', but omit
+   *    error_description (and error_uri)
+   *  - 'error-with-code'               — as 'enforce', but issue a code
+   *    alongside the error parameters
+   */
+  authorizationPkceValidation?:
+    | 'enforce'
+    | 'allow-missing-code-challenge'
+    | 'allow-unsupported-method'
+    | 'wrong-error-code'
+    | 'no-error-description'
+    | 'error-with-code';
   tokenVerifier?: MockTokenVerifier;
   onTokenRequest?: (requestData: {
     scope?: string;
@@ -265,6 +290,7 @@ export function createAuthServer(
     dpopMisbehavior,
     dpopTokenRequestObs,
     dpopRequireNonce = false,
+    authorizationPkceValidation,
     tokenVerifier,
     onTokenRequest,
     onAuthorizationRequest,
@@ -471,7 +497,44 @@ export function createAuthServer(
     const redirectUri = req.query.redirect_uri as string;
     const state = req.query.state as string;
     const redirectUrl = new URL(redirectUri);
-    redirectUrl.searchParams.set('code', 'test-auth-code');
+
+    // PKCE validation (opt-in): reject per OAuth 2.1 §4.1.2.1 by redirecting
+    // the error to the redirect_uri instead of issuing a code.
+    const pkceError = (): string | undefined => {
+      if (!authorizationPkceValidation) return undefined;
+      if (!codeChallenge) {
+        return authorizationPkceValidation === 'allow-missing-code-challenge'
+          ? undefined
+          : 'code_challenge is required';
+      }
+      const supported = codeChallengeMethodsSupported ?? ['S256'];
+      if (
+        codeChallengeMethod !== undefined &&
+        !supported.includes(codeChallengeMethod) &&
+        authorizationPkceValidation !== 'allow-unsupported-method'
+      ) {
+        return `code_challenge_method '${codeChallengeMethod}' is not supported`;
+      }
+      return undefined;
+    };
+    const pkceErrorDescription = pkceError();
+
+    if (pkceErrorDescription) {
+      redirectUrl.searchParams.set(
+        'error',
+        authorizationPkceValidation === 'wrong-error-code'
+          ? 'access_denied'
+          : 'invalid_request'
+      );
+      if (authorizationPkceValidation !== 'no-error-description') {
+        redirectUrl.searchParams.set('error_description', pkceErrorDescription);
+      }
+      if (authorizationPkceValidation === 'error-with-code') {
+        redirectUrl.searchParams.set('code', 'test-auth-code');
+      }
+    } else {
+      redirectUrl.searchParams.set('code', 'test-auth-code');
+    }
     if (state) {
       redirectUrl.searchParams.set('state', state);
     }

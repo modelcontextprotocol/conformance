@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AuthorizationCodeGrantScenario } from './authorization-code-grant.js';
+import type { ConformanceCheck } from '../../types';
 import { request } from 'undici';
-import { startCallbackServer } from '../authorization-server/auth/helpers/createCallbackServer';
+import { mockBrowser } from './auth/helpers/mockBrowser';
 
 vi.mock('undici', () => ({
   request: vi.fn()
@@ -12,7 +13,6 @@ vi.mock('../authorization-server/auth/helpers/createCallbackServer', () => ({
 }));
 
 const mockedRequest = vi.mocked(request);
-const mockedStartCallbackServer = vi.mocked(startCallbackServer);
 
 const SERVER_URL = 'https://example.com';
 const AUTHORIZATION_ENDPOINT = `${SERVER_URL}/auth`;
@@ -53,16 +53,22 @@ const DETAILS_PRIVATE_KEY_JWT = {
   }
 };
 
-function mockCallbackServer(
-  scenario: AuthorizationCodeGrantScenario,
-  buildUrl: (state: string) => string
-) {
-  mockedStartCallbackServer.mockReturnValue({
-    waitForCallback: vi.fn().mockImplementation(async () => {
-      return buildUrl((scenario as any).state);
-    }),
-    close: vi.fn()
-  } as any);
+/**
+ * Stand in for the user's browser: answer every authorization request the
+ * scenario prints with the URL `buildUrl` returns for that request's state.
+ *
+ * The tests here only look at the `authorization-code-grant` check.
+ */
+function mockCallbackServer(buildUrl: (state: string) => string) {
+  mockBrowser(AUTHORIZATION_ENDPOINT, (authorizationRequest) =>
+    buildUrl(new URL(authorizationRequest).searchParams.get('state') ?? '')
+  );
+}
+
+function grantCheck(checks: ConformanceCheck[]): ConformanceCheck {
+  const matches = checks.filter((c) => c.id === 'authorization-code-grant');
+  expect(matches).toHaveLength(1);
+  return matches[0];
 }
 
 function mockTokenResponse(body: Record<string, unknown>) {
@@ -99,11 +105,14 @@ describe('AuthorizationCodeGrantScenario', () => {
     vi.clearAllMocks();
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('returns SUCCESS for valid authorization response and token response', async () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) =>
         `http://127.0.0.1:3000/callback?code=abc&state=${state}&iss=${SERVER_URL}`
     );
@@ -116,9 +125,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('SUCCESS');
     expect(check.errorMessage).toBeUndefined();
@@ -142,15 +149,12 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       () => 'http://127.0.0.1:3000/callback?code=abc&state=invalid'
     );
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Invalid state parameter');
@@ -163,16 +167,13 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       () =>
         'http://127.0.0.1:3000/callback?error=access_denied&error_description=nope'
     );
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Authorization error: access_denied');
@@ -183,15 +184,12 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?state=${state}`
     );
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Invalid code parameter');
@@ -201,7 +199,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) =>
         `http://127.0.0.1:3000/callback?code=abc&state=${state}&iss=https://evil.example.com`
     );
@@ -213,9 +210,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Invalid iss parameter');
@@ -225,7 +220,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
@@ -235,9 +229,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Missing access_token');
@@ -247,7 +239,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
@@ -257,9 +248,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Missing token_type');
@@ -269,7 +258,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
@@ -289,9 +277,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Invalid Content-Type');
@@ -301,7 +287,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
@@ -321,9 +306,7 @@ describe('AuthorizationCodeGrantScenario', () => {
 
     const checks = await scenario.run(OPTIONS, DETAILS);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('FAILURE');
     expect(check.errorMessage).toContain('Invalid Cache-Control');
@@ -333,7 +316,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
@@ -364,7 +346,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
@@ -392,7 +373,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
@@ -430,15 +410,12 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
     const checks = await scenario.run(OPTIONS, DETAILS_PRIVATE_KEY_JWT);
 
-    expect(checks).toHaveLength(1);
-
-    const check = checks[0];
+    const check = grantCheck(checks);
 
     expect(check.status).toBe('SKIPPED');
   });
@@ -447,7 +424,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
@@ -461,8 +437,7 @@ describe('AuthorizationCodeGrantScenario', () => {
       detailsWithAuthMethods(['none', 'client_secret_basic'])
     );
 
-    expect(checks).toHaveLength(1);
-    expect(checks[0].status).toBe('SUCCESS');
+    expect(grantCheck(checks).status).toBe('SUCCESS');
 
     const { body, headers } = tokenRequestOf();
     expect(headers.authorization).toBe(
@@ -476,7 +451,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
@@ -490,8 +464,7 @@ describe('AuthorizationCodeGrantScenario', () => {
       detailsWithAuthMethods(['none'])
     );
 
-    expect(checks).toHaveLength(1);
-    expect(checks[0].status).toBe('SUCCESS');
+    expect(grantCheck(checks).status).toBe('SUCCESS');
 
     const { body, headers } = tokenRequestOf();
     expect(headers.authorization).toBe(
@@ -505,7 +478,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 
@@ -521,12 +493,12 @@ describe('AuthorizationCodeGrantScenario', () => {
       detailsWithAuthMethods(['client_secret_basic', 'client_secret_post'])
     );
 
-    expect(checks).toHaveLength(1);
-    expect(checks[0].status).toBe('FAILURE');
-    expect(checks[0].errorMessage).toContain(
+    const check = grantCheck(checks);
+    expect(check.status).toBe('FAILURE');
+    expect(check.errorMessage).toContain(
       'client authentication=client_secret_basic'
     );
-    expect(checks[0].details).toEqual({
+    expect(check.details).toEqual({
       statusCode: 401,
       error: 'invalid_client',
       clientAuthMethod: 'client_secret_basic'
@@ -537,7 +509,6 @@ describe('AuthorizationCodeGrantScenario', () => {
     const scenario = new AuthorizationCodeGrantScenario();
 
     mockCallbackServer(
-      scenario,
       (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
     );
 

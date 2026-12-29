@@ -9,6 +9,18 @@ export const SpecReferences: { [key: string]: SpecReference } = {
     id: 'OAUTH-2.1-authorization-code-grant',
     url: 'https://www.ietf.org/archive/id/draft-ietf-oauth-v2-1-13.html#section-4.1'
   },
+  OAUTH_2_1_AUTHORIZATION_REQUEST: {
+    id: 'OAUTH-2.1-authorization-request',
+    url: 'https://www.ietf.org/archive/id/draft-ietf-oauth-v2-1-13.html#section-4.1.1'
+  },
+  OAUTH_2_1_AUTHORIZATION_ERROR_RESPONSE: {
+    id: 'OAUTH-2.1-authorization-error-response',
+    url: 'https://www.ietf.org/archive/id/draft-ietf-oauth-v2-1-13.html#section-4.1.2.1'
+  },
+  OAUTH_2_1_AUTHORIZATION_CODE_INJECTION: {
+    id: 'OAUTH-2.1-authorization-code-injection',
+    url: 'https://www.ietf.org/archive/id/draft-ietf-oauth-v2-1-13.html#section-7.5.2'
+  },
   // DPoP (SEP-1932 / RFC 9449) — authorization-server concerns.
   SEP_1932_DPOP: {
     id: 'SEP-1932-DPoP',
