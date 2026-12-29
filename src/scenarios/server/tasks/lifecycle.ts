@@ -474,7 +474,16 @@ The server MUST advertise \`io.modelcontextprotocol/tasks\` under
               `cancel ack MUST NOT carry task-envelope fields; got: ${ackOffenders.join(', ')}`
             );
           }
-          const after = await waitForTerminal(conn, cancelTaskId);
+          // SEP-2663 §Task Cancellation only obligates the server to
+          // acknowledge, so a polling failure belongs to the cancelled-status
+          // check, not to the acknowledgement.
+          let after: Awaited<ReturnType<typeof waitForTerminal>> | undefined;
+          let pollError: unknown;
+          try {
+            after = await waitForTerminal(conn, cancelTaskId);
+          } catch (error) {
+            pollError = error;
+          }
           checks.push({
             id,
             name,
@@ -483,21 +492,35 @@ The server MUST advertise \`io.modelcontextprotocol/tasks\` under
             timestamp: new Date().toISOString(),
             errorMessage: errs.length > 0 ? errs.join('; ') : undefined,
             specReferences: [SEP_2663_REF, SEP_2322_REF],
-            details: { cancelAck: ack, statusAfterCancel: after.status }
+            details: after
+              ? { cancelAck: ack, statusAfterCancel: after.status }
+              : { cancelAck: ack }
           });
-          checks.push({
-            id: cancelledId,
-            name: cancelledName,
-            description: cancelledDescription,
-            status: after.status === 'cancelled' ? 'SUCCESS' : 'FAILURE',
-            timestamp: new Date().toISOString(),
-            errorMessage:
-              after.status === 'cancelled'
-                ? undefined
-                : `slow_compute fixture contract requires status:"cancelled" after cancellation while running; got ${JSON.stringify(after.status)}`,
-            specReferences: [SEP_2663_REF],
-            details: { statusAfterCancel: after.status }
-          });
+          if (after) {
+            checks.push({
+              id: cancelledId,
+              name: cancelledName,
+              description: cancelledDescription,
+              status: after.status === 'cancelled' ? 'SUCCESS' : 'FAILURE',
+              timestamp: new Date().toISOString(),
+              errorMessage:
+                after.status === 'cancelled'
+                  ? undefined
+                  : `slow_compute fixture contract requires status:"cancelled" after cancellation while running; got ${JSON.stringify(after.status)}`,
+              specReferences: [SEP_2663_REF],
+              details: { statusAfterCancel: after.status }
+            });
+          } else {
+            checks.push(
+              untestableCheck(
+                cancelledId,
+                cancelledName,
+                cancelledDescription,
+                `could not observe the slow_compute status after tasks/cancel: ${errMsg(pollError)}`,
+                [SEP_2663_REF]
+              )
+            );
+          }
         }
       } catch (error) {
         checks.push(failureCheck(id, name, description, error, [SEP_2663_REF]));

@@ -189,13 +189,11 @@ describe('tasks-lifecycle cancellation reports', () => {
   test('reports cancelled status as untestable when terminal polling times out', async () => {
     const checks = await runLifecycle('working');
 
-    expect(
-      checks.find((check) => check.id === 'sep-2663-cancel-ack-empty-result')
-    ).toMatchObject({
-      status: 'FAILURE',
-      errorMessage:
-        'Task lifecycle-cancel did not reach terminal state within 10000ms'
-    });
+    const ack = checks.find(
+      (check) => check.id === 'sep-2663-cancel-ack-empty-result'
+    );
+    expect(ack).toMatchObject({ status: 'SUCCESS' });
+    expect(ack?.details).not.toHaveProperty('statusAfterCancel');
     expect(
       checks.filter(
         (check) => check.id === 'sep-2663-tasks-get-status-cancelled'
