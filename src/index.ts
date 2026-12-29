@@ -301,7 +301,8 @@ program
       if (options.suite || options.requirements !== undefined) {
         if (!options.command) {
           console.error('--command is required when using --suite');
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
 
         const suites = clientCommandSuites;
@@ -323,7 +324,8 @@ program
             console.error(
               `Available suites: ${Object.keys(suites).join(', ')}`
             );
-            process.exit(1);
+            process.exitCode = 1;
+            return;
           }
 
           scenarios = suites[suiteName]();
@@ -461,7 +463,8 @@ program
             baselineScenarios
           );
           printBaselineResults(baselineResult);
-          process.exit(baselineResult.exitCode);
+          process.exitCode = baselineResult.exitCode;
+          return;
         }
 
         process.exit(
@@ -485,7 +488,8 @@ program
         console.error(
           '\nAvailable suites: all, core, extensions, backcompat, auth, metadata, draft, sep-835'
         );
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
 
       // Validate options with Zod for single scenario mode
@@ -500,7 +504,8 @@ program
           specVersionFilter,
           options.force ?? false
         );
-        process.exit(0);
+        process.exitCode = 0;
+        return;
       }
 
       // Otherwise run conformance test
@@ -516,7 +521,8 @@ program
       // Inapplicable scenario/spec-version combination (already logged by
       // the runner). Not a failure: exit 0.
       if (result.skipped) {
-        process.exit(0);
+        process.exitCode = 0;
+        return;
       }
 
       const { overallFailure } = printClientResults(
@@ -536,10 +542,12 @@ program
           baselineScenarios
         );
         printBaselineResults(baselineResult);
-        process.exit(baselineResult.exitCode);
+        process.exitCode = baselineResult.exitCode;
+        return;
       }
 
-      process.exit(overallFailure ? 1 : 0);
+      process.exitCode = overallFailure ? 1 : 0;
+      return;
     } catch (error) {
       if (error instanceof ZodError) {
         console.error('Validation error:');
@@ -548,10 +556,12 @@ program
         });
         console.error('\nAvailable client scenarios:');
         listScenarios().forEach((s) => console.error(`  - ${s}`));
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       console.error('Client test error:', error);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
   });
 
@@ -625,7 +635,8 @@ program
         // Inapplicable scenario/spec-version combination (already logged by
         // the runner). Not a failure: exit 0.
         if (result.skipped) {
-          process.exit(0);
+          process.exitCode = 0;
+          return;
         }
 
         const { failed } = printServerResults(
@@ -644,10 +655,12 @@ program
             baselineScenarios
           );
           printBaselineResults(baselineResult);
-          process.exit(baselineResult.exitCode);
+          process.exitCode = baselineResult.exitCode;
+          return;
         }
 
-        process.exit(failed > 0 ? 1 : 0);
+        process.exitCode = failed > 0 ? 1 : 0;
+        return;
       } else {
         // Run scenarios based on suite
         const suite = options.suite?.toLowerCase() || 'active';
@@ -668,7 +681,8 @@ program
             console.error(
               'Available suites: active, all, core, draft, pending'
             );
-            process.exit(1);
+            process.exitCode = 1;
+            return;
           }
           scenarios = listed;
           noteIfDraftSuiteEmpty(suite, scenarios);
@@ -752,16 +766,16 @@ program
             baselineScenarios
           );
           printBaselineResults(baselineResult);
-          process.exit(baselineResult.exitCode);
+          process.exitCode = baselineResult.exitCode;
+          return;
         }
 
-        process.exit(
-          requirements
-            ? requirementsExitCode(requirements, 'server', allResults)
-            : totalFailed > 0
-              ? 1
-              : 0
-        );
+        process.exitCode = requirements
+          ? requirementsExitCode(requirements, 'server', allResults)
+          : totalFailed > 0
+            ? 1
+            : 0;
+        return;
       }
     } catch (error) {
       if (error instanceof ZodError) {
@@ -771,10 +785,12 @@ program
         });
         console.error('\nAvailable server scenarios:');
         listClientScenarios().forEach((s) => console.error(`  - ${s}`));
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       console.error('Server test error:', error);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
   });
 
@@ -1050,4 +1066,10 @@ program
     }
   });
 
-program.parse();
+program.parseAsync().then(() => {
+  // The commands set process.exitCode and let Node exit on its own. If
+  // something still holds the event loop, such as a request to a stalled server
+  // that --timeout left pending, end the process. unref() keeps this timer from
+  // delaying a normal exit.
+  setTimeout(() => process.exit(), 1000).unref();
+});

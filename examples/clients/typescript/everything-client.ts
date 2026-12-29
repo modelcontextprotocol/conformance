@@ -1103,12 +1103,14 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // Set the exit code and let Node exit on its own. A forced process.exit()
+  // here aborts with a libuv assertion on Windows (nodejs/node#56645).
   try {
     await handler(serverUrl);
-    process.exit(0);
+    process.exitCode = 0;
   } catch (error) {
     console.error('Error:', error);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
