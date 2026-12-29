@@ -240,8 +240,7 @@ export class SSERetryScenario implements Scenario {
           // Notifications (no id) - return 202 Accepted
           res.writeHead(202);
           res.end();
-        } else {
-          // For other requests, send a simple JSON response
+        } else if (request.method === 'ping') {
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'mcp-session-id': this.sessionId
@@ -251,6 +250,21 @@ export class SSERetryScenario implements Scenario {
               jsonrpc: '2.0',
               id: request.id,
               result: {}
+            })
+          );
+        } else {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'mcp-session-id': this.sessionId
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: request.id,
+              error: {
+                code: -32601,
+                message: `Method not found: ${request.method}`
+              }
             })
           );
         }
