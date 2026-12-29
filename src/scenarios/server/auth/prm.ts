@@ -30,6 +30,8 @@ export interface RequestOptions {
 }
 
 export interface UnauthenticatedProbe {
+  /** JSON-RPC method the probe sent. */
+  method: string;
   statusCode: number;
   wwwAuthenticate: string | undefined;
   /** Mcp-Session-Id the server assigned, if it opened a session. */
@@ -67,12 +69,18 @@ async function withDeadline<T>(
   }
 }
 
-function probeBody(specVersion: SpecVersion): {
+interface ProbeMessage {
   jsonrpc: '2.0';
-  id: number;
+  /** Absent on a notification. */
+  id?: number;
   method: string;
   params: Record<string, unknown>;
-} {
+}
+
+/** A tool name no server registers, so an accepted call runs nothing. */
+export const PROBE_TOOL_NAME = 'conformance-prm-probe-no-such-tool';
+
+function probeBody(specVersion: SpecVersion): ProbeMessage {
   if (isStateless({ specVersion })) {
     return {
       jsonrpc: '2.0',
@@ -100,6 +108,37 @@ export function singleHeader(
   return value;
 }
 
+async function postWithoutToken(
+  serverUrl: string,
+  specVersion: SpecVersion,
+  probe: ProbeMessage,
+  options: RequestOptions,
+  sessionId?: string
+): Promise<UnauthenticatedProbe> {
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  return withDeadline(timeoutMs, async (signal) => {
+    const response = await request(serverUrl, {
+      method: 'POST',
+      headers: buildStandardHeaders(probe.method, probe.params, {
+        headers: {
+          'MCP-Protocol-Version': protocolVersionFor(specVersion),
+          ...(sessionId === undefined ? {} : { 'Mcp-Session-Id': sessionId })
+        }
+      }),
+      body: JSON.stringify(probe),
+      signal
+    });
+    const body = await response.body.text();
+    return {
+      method: probe.method,
+      statusCode: response.statusCode,
+      wwwAuthenticate: singleHeader(response.headers['www-authenticate']),
+      sessionId: singleHeader(response.headers['mcp-session-id']),
+      body
+    };
+  });
+}
+
 /**
  * Send one request without an Authorization header. The body is the request
  * any server for the spec version accepts without prior setup, so a 401 can
@@ -110,25 +149,60 @@ export async function probeUnauthenticated(
   specVersion: SpecVersion,
   options: RequestOptions = {}
 ): Promise<UnauthenticatedProbe> {
-  const probe = probeBody(specVersion);
-  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
-  return withDeadline(timeoutMs, async (signal) => {
-    const response = await request(serverUrl, {
-      method: 'POST',
-      headers: buildStandardHeaders(probe.method, probe.params, {
-        headers: { 'MCP-Protocol-Version': protocolVersionFor(specVersion) }
-      }),
-      body: JSON.stringify(probe),
-      signal
-    });
-    const body = await response.body.text();
-    return {
-      statusCode: response.statusCode,
-      wwwAuthenticate: singleHeader(response.headers['www-authenticate']),
-      sessionId: singleHeader(response.headers['mcp-session-id']),
-      body
-    };
-  });
+  return postWithoutToken(
+    serverUrl,
+    specVersion,
+    probeBody(specVersion),
+    options
+  );
+}
+
+/**
+ * Second probe, for a server that answers `initialize` or `server/discover`
+ * without a token and only asks for one on later requests: a `tools/call` for
+ * a tool that does not exist. `sessionId` is the session the first probe
+ * opened, if any.
+ */
+export async function probeToolCallUnauthenticated(
+  serverUrl: string,
+  specVersion: SpecVersion,
+  sessionId: string | undefined,
+  options: RequestOptions = {}
+): Promise<UnauthenticatedProbe> {
+  const params = { name: PROBE_TOOL_NAME, arguments: {} };
+  if (isStateless({ specVersion })) {
+    return postWithoutToken(
+      serverUrl,
+      specVersion,
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: withRequestMeta(params, specVersion)
+      },
+      options,
+      sessionId
+    );
+  }
+  try {
+    // Finish the handshake first: a server may refuse requests before it.
+    await postWithoutToken(
+      serverUrl,
+      specVersion,
+      { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
+      options,
+      sessionId
+    );
+  } catch {
+    // The tools/call below is what counts.
+  }
+  return postWithoutToken(
+    serverUrl,
+    specVersion,
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params },
+    options,
+    sessionId
+  );
 }
 
 export interface Challenge {

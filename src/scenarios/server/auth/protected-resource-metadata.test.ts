@@ -10,6 +10,7 @@ import {
 import {
   acceptedResources,
   parseChallenges,
+  PROBE_TOOL_NAME,
   REQUEST_TIMEOUT_MS,
   wellKnownUrls
 } from './prm';
@@ -159,6 +160,22 @@ describe('auth/protected-resource-metadata', () => {
       expect(scope.errorMessage).toContain('2025-11-25');
       expect(scope.details?.untestable).toBeUndefined();
     }, 40000);
+
+    it.each(['2025-06-18', '2025-11-25', '2026-07-28', 'draft'] as const)(
+      'grades a server that only asks for a token after the handshake at %s',
+      async (specVersion) => {
+        const checks = await runAgainst('open-handshake', specVersion);
+        expectAllPass(
+          checks,
+          specVersion === '2025-06-18' ? SKIPPED_AT_2025_06_18 : []
+        );
+        expect(byId(checks, 'server-auth-401').details).toMatchObject({
+          method: 'tools/call',
+          statusCode: 401
+        });
+      },
+      40000
+    );
 
     it('fetches a challenge URL that equals the well-known URL once', async () => {
       const checks = await runAgainst('none');
@@ -551,12 +568,14 @@ describe('unauthenticated probe', () => {
   interface Recorded {
     method: string | undefined;
     protocolVersion: string | string[] | undefined;
+    sessionId: string | string[] | undefined;
     body: { method?: string; params?: Record<string, unknown> };
   }
 
   let server: Server;
   let url: string;
   let recorded: Recorded[];
+  let toolCallReply: { status: number; headers: Record<string, string> };
 
   beforeAll(async () => {
     server = createHttpServer(async (req, res) => {
@@ -565,8 +584,13 @@ describe('unauthenticated probe', () => {
       recorded.push({
         method: req.method,
         protocolVersion: req.headers['mcp-protocol-version'],
+        sessionId: req.headers['mcp-session-id'],
         body: text ? JSON.parse(text) : {}
       });
+      if (text && JSON.parse(text).method === 'tools/call') {
+        res.writeHead(toolCallReply.status, toolCallReply.headers).end();
+        return;
+      }
       // A 2xx that opens a session, so the DELETE clean-up is recorded too.
       res.writeHead(200, { 'mcp-session-id': 's1' }).end();
     });
@@ -580,6 +604,7 @@ describe('unauthenticated probe', () => {
 
   beforeEach(() => {
     recorded = [];
+    toolCallReply = { status: 200, headers: {} };
   });
 
   afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
@@ -598,6 +623,48 @@ describe('unauthenticated probe', () => {
     expect(probe.body.params?.protocolVersion).toBe('2025-11-25');
   });
 
+  it('follows an accepted initialize with a tools/call in the same session', async () => {
+    const requests = await requestsAt('2025-11-25');
+    expect(requests.map((r) => [r.method, r.body.method, r.sessionId])).toEqual(
+      [
+        ['POST', 'initialize', undefined],
+        ['POST', 'notifications/initialized', 's1'],
+        ['POST', 'tools/call', 's1'],
+        ['DELETE', undefined, 's1']
+      ]
+    );
+    expect(requests[1].body).not.toHaveProperty('id');
+    expect(requests[2].body.params?.name).toBe(PROBE_TOOL_NAME);
+  });
+
+  it('grades a tools/call refused with 403 and a challenge', async () => {
+    toolCallReply = {
+      status: 403,
+      headers: { 'www-authenticate': 'Bearer scope="mcp:read"' }
+    };
+    const checks = await new ProtectedResourceMetadataScenario().run(
+      testContext(url, '2025-11-25')
+    );
+    const auth = byId(checks, 'server-auth-401');
+    expect(auth.status).toBe('FAILURE');
+    expect(auth.details?.untestable).toBeUndefined();
+    expect(auth.errorMessage).toContain('got 403');
+  });
+
+  it.each([200, 400, 403])(
+    'stays untestable when tools/call gets %i and no challenge',
+    async (status) => {
+      toolCallReply = { status, headers: {} };
+      const checks = await new ProtectedResourceMetadataScenario().run(
+        testContext(url, '2025-11-25')
+      );
+      for (const check of checks) {
+        expect(check.details, check.id).toMatchObject({ untestable: true });
+        expect(check.errorMessage, check.id).toContain(`HTTP ${status}`);
+      }
+    }
+  );
+
   it.each([
     ['2026-07-28', '2026-07-28'],
     ['draft', DRAFT_PROTOCOL_VERSION]
@@ -610,7 +677,9 @@ describe('unauthenticated probe', () => {
       expect(probe.body.params?._meta).toMatchObject({
         'io.modelcontextprotocol/protocolVersion': wireVersion
       });
+      expect(requests[1].body.method).toBe('tools/call');
       expect(requests.map((r) => [r.method, r.protocolVersion])).toEqual([
+        ['POST', wireVersion],
         ['POST', wireVersion],
         ['DELETE', wireVersion]
       ]);

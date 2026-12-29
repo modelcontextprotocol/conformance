@@ -3,8 +3,12 @@
  *
  * The harness plays an MCP client with no token: one unauthenticated POST to
  * the MCP endpoint, then metadata discovery in client order. Seven checks come
- * from those few requests. A server that answers the probe with 2xx is not
- * configured for authorization, so every check is reported untestable (#248).
+ * from those few requests. A server may leave `initialize` or
+ * `server/discover` open and ask for a token later, so a 2xx is followed by a
+ * `tools/call` for a tool that does not exist (after
+ * `notifications/initialized` on stateful versions). If that is not refused
+ * for a missing token either, the server is not configured for authorization
+ * and every check is reported untestable (#248).
  */
 
 import {
@@ -23,6 +27,7 @@ import {
   challengeParam,
   discoverProtectedResourceMetadata,
   isJsonContentType,
+  probeToolCallUnauthenticated,
   probeUnauthenticated,
   type MetadataAttempt,
   type MetadataDiscovery,
@@ -386,7 +391,7 @@ export class ProtectedResourceMetadataScenario implements ClientScenario {
   readonly source = { introducedIn: '2025-06-18' } as const;
   description = `Test that an MCP server which requires authorization publishes usable Protected Resource Metadata (RFC 9728).
 
-The harness sends one unauthenticated request to the MCP endpoint, then looks for the metadata the way a client does: the \`resource_metadata\` URL from the \`WWW-Authenticate\` challenge, then the path-based well-known URL, then the root one.
+The harness sends one unauthenticated request to the MCP endpoint (and, if that is accepted, a \`tools/call\` for a tool that does not exist), then looks for the metadata the way a client does: the \`resource_metadata\` URL from the \`WWW-Authenticate\` challenge, then the path-based well-known URL, then the root one.
 
 **Server Implementation Requirements:**
 - An unauthenticated request **MUST** get \`401 Unauthorized\` with a \`WWW-Authenticate\` header
@@ -397,7 +402,7 @@ The harness sends one unauthenticated request to the MCP endpoint, then looks fo
 - Array parameters with zero values **MUST** be omitted (RFC 9728 §3.2); \`bearer_methods_supported\` is exempt, RFC 9728 §2 allows \`[]\` there
 - The challenge **SHOULD** include a \`scope\` parameter (2025-11-25 and later; SKIPPED at 2025-06-18)
 
-**Prerequisite:** the server under test must require authorization. A 2xx to the unauthenticated request makes every check untestable. Each request is bounded to 10 s; a server that holds a stream open fails the checks it blocks with a reason naming the timeout.`;
+**Prerequisite:** the server under test must require authorization. If the first request gets a 2xx and the \`tools/call\` is not refused for a missing token, every check is untestable. Each request is bounded to 10 s; a server that holds a stream open fails the checks it blocks with a reason naming the timeout.`;
 
   async run(ctx: RunContext): Promise<ConformanceCheck[]> {
     const { serverUrl, specVersion } = ctx;
@@ -410,22 +415,48 @@ The harness sends one unauthenticated request to the MCP endpoint, then looks fo
       const reason = `unauthenticated probe to ${serverUrl} failed: ${error instanceof Error ? error.message : String(error)}`;
       return all.map((spec) => untestable(spec, reason));
     }
-    if (probe.sessionId !== undefined) {
+    let reasonNoAuth: string | undefined;
+    const { sessionId } = probe;
+    if (probe.statusCode >= 200 && probe.statusCode < 300) {
+      reasonNoAuth = `server answered the unauthenticated ${probe.method} with HTTP ${probe.statusCode}`;
+      try {
+        const toolCall = await probeToolCallUnauthenticated(
+          serverUrl,
+          specVersion,
+          sessionId
+        );
+        // A 403 with a challenge is a refusal too, with the wrong status:
+        // server-auth-401 reports it.
+        if (
+          toolCall.statusCode === 401 ||
+          (toolCall.statusCode === 403 && toolCall.wwwAuthenticate)
+        ) {
+          probe = toolCall;
+          reasonNoAuth = undefined;
+        } else {
+          reasonNoAuth += ` and ${toolCall.method} with HTTP ${toolCall.statusCode}; neither asks for a token`;
+        }
+      } catch (error) {
+        reasonNoAuth += `, then tools/call failed: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    if (sessionId !== undefined) {
       // The probe was accepted and opened a session; do not leave it behind.
       await terminateSessionRaw(
         serverUrl,
-        probe.sessionId,
+        sessionId,
         protocolVersionFor(specVersion)
       );
     }
 
-    if (probe.statusCode >= 200 && probe.statusCode < 300) {
-      const reason = `server answered the unauthenticated request with HTTP ${probe.statusCode}; it does not require authorization`;
+    if (reasonNoAuth !== undefined) {
+      const reason = reasonNoAuth;
       return all.map((spec) => untestable(spec, reason));
     }
 
     const checks: ConformanceCheck[] = [];
     const probeDetails = {
+      method: probe.method,
       statusCode: probe.statusCode,
       wwwAuthenticate: probe.wwwAuthenticate ?? null
     };

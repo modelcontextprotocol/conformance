@@ -211,6 +211,7 @@ A small auth-enabled server for the `auth/protected-resource-metadata` scenario.
 | `no-scope`                       | challenge omits `scope`                                    | `server-www-authenticate-scope` warns                                        |
 | `well-known-only`                | no `resource_metadata`; well-known works                   | passes at 2025-11-25+, discovery fails at 2025-06-18                         |
 | `root-well-known`                | metadata only at the root URL, `resource` = origin         | all checks pass                                                              |
+| `open-handshake`                 | the handshake needs no token, `tools/call` does            | all checks pass                                                              |
 | `no-auth`                        | no authorization at all                                    | every check untestable                                                       |
 
 ```bash

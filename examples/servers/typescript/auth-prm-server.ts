@@ -20,6 +20,7 @@
  *   no-scope                     challenge omits scope
  *   well-known-only              no resource_metadata; well-known works
  *   root-well-known              metadata only at the root URL, resource = origin
+ *   open-handshake               the handshake needs no token, tools/call does (allowed)
  *   no-auth                      no authorization at all (2xx to every request)
  */
 
@@ -43,6 +44,7 @@ const BREAK_MODES = [
   'no-scope',
   'well-known-only',
   'root-well-known',
+  'open-handshake',
   'no-auth'
 ];
 
@@ -54,6 +56,11 @@ if (!BREAK_MODES.includes(BREAK)) {
   );
   process.exit(1);
 }
+const OPEN_METHODS = [
+  'initialize',
+  'notifications/initialized',
+  'server/discover'
+];
 const ORIGIN = `http://localhost:${PORT}`;
 const MCP_URL = `${ORIGIN}/mcp`;
 const AUTHORIZATION_SERVER = 'https://auth.example.com';
@@ -130,11 +137,29 @@ if (BREAK !== 'no-prm') {
 
 app.post('/mcp', async (req: Request, res: Response) => {
   const authorization = req.get('authorization') ?? '';
-  if (BREAK !== 'no-auth' && !/^bearer\s+\S+/i.test(authorization)) {
+  const open =
+    BREAK === 'no-auth' ||
+    (BREAK === 'open-handshake' && OPEN_METHODS.includes(req.body?.method));
+  if (!open && !/^bearer\s+\S+/i.test(authorization)) {
     res
       .status(BREAK === 'status-403' ? 403 : 401)
       .set('WWW-Authenticate', challenge())
       .json({ error: 'unauthorized' });
+    return;
+  }
+  if (BREAK === 'open-handshake' && req.body?.method === 'server/discover') {
+    // The SDK version used here does not know this method.
+    res.json({
+      jsonrpc: '2.0',
+      id: req.body.id,
+      result: {
+        resultType: 'complete',
+        supportedVersions: [req.get('mcp-protocol-version')],
+        capabilities: { tools: {} },
+        ttlMs: 0,
+        cacheScope: 'private'
+      }
+    });
     return;
   }
   try {
