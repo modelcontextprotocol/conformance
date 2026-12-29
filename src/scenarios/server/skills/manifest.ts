@@ -8,10 +8,13 @@
  * Discovery is dynamic and brand-neutral: the scenario finds a `skill-md`
  * skill's `SKILL.md` resource from `resources/list` (preferred — it carries the
  * Resource `name`/`description` metadata) or falls back to the first `skill-md`
- * entry in `skills/list`, hardcoding no fixture skill. Undeclared
- * extension SKIPs; a declared extension with no discoverable `SKILL.md` reports
- * the missing prerequisite via untestableCheck (issue #248), never a silent
- * green.
+ * entry in `skills/list`, hardcoding no fixture skill. When SKILL.md is not
+ * listed and the server declares `directoryRead: true`, its Resource metadata
+ * is read from the skill root's `resources/directory/read` result instead,
+ * which returns the same Resource objects for the directory's children.
+ * Undeclared extension SKIPs; a declared extension with no discoverable
+ * `SKILL.md` reports the missing prerequisite via untestableCheck (issue #248),
+ * never a silent green.
  */
 
 import { ClientScenario, ConformanceCheck } from '../../../types';
@@ -23,11 +26,14 @@ import {
   SEP_2640_REF,
   type SkillResource,
   skillsCapability,
+  directoryReadDeclared,
   skillsCheck,
   listAllResources,
   skillsListAll,
+  directoryReadAll,
   readResourceText,
   skillNameFromManifestUri,
+  skillRootFromManifestUri,
   parseFrontmatter
 } from './helpers';
 
@@ -239,14 +245,40 @@ export class SkillsManifestScenario implements ClientScenario {
         );
       }
 
+      // === Resource metadata for the name/description checks ===
+      // resources/list first; when SKILL.md is unlisted and the server
+      // declares directoryRead, the skill root's resources/directory/read
+      // children carry the same Resource metadata.
+      let metadataResource = manifestResource;
+      let metadataSource = manifestResource ? 'resources/list' : undefined;
+      let unobservable = 'is not listed in resources/list';
+      const skillRoot = skillRootFromManifestUri(manifestUri);
+      if (!metadataResource && directoryReadDeclared(skills) && skillRoot) {
+        try {
+          const dir = await directoryReadAll(conn, skillRoot);
+          metadataResource = dir.resources.find((r) => r.uri === manifestUri);
+          if (metadataResource) metadataSource = 'resources/directory/read';
+          else
+            unobservable += ` nor returned by resources/directory/read of ${skillRoot}`;
+        } catch (e) {
+          const reason =
+            e instanceof JsonRpcError
+              ? `code ${e.code}: ${e.message}`
+              : e instanceof Error
+                ? e.message
+                : String(e);
+          unobservable += ` and resources/directory/read of ${skillRoot} failed (${reason})`;
+        }
+      }
+
       // === skillmd-metadata-name (SHOULD) — needs the Resource metadata ===
-      if (!manifestResource) {
+      if (!metadataResource) {
         checks.push(
           untestableCheck(
             METADATA_NAME_ID,
             METADATA_NAME_ID,
             'SKILL.md resource name SHOULD match the frontmatter name.',
-            `SKILL.md ${manifestUri} is not listed in resources/list, so its Resource name metadata is not observable`,
+            `SKILL.md ${manifestUri} ${unobservable}, so its Resource name metadata is not observable`,
             [SEP_2640_REF],
             'WARNING'
           )
@@ -267,24 +299,25 @@ export class SkillsManifestScenario implements ClientScenario {
           skillsCheck(
             METADATA_NAME_ID,
             'The SKILL.md resource name SHOULD be set from the frontmatter name.',
-            manifestResource.name === fmName ? 'SUCCESS' : 'WARNING',
-            manifestResource.name === fmName
-              ? { details: { name: fmName } }
+            metadataResource.name === fmName ? 'SUCCESS' : 'WARNING',
+            metadataResource.name === fmName
+              ? { details: { name: fmName, source: metadataSource } }
               : {
-                  errorMessage: `resource name ${JSON.stringify(manifestResource.name)} != frontmatter name ${JSON.stringify(fmName)}`
+                  errorMessage: `resource name ${JSON.stringify(metadataResource.name)} != frontmatter name ${JSON.stringify(fmName)}`,
+                  details: { source: metadataSource }
                 }
           )
         );
       }
 
       // === skillmd-metadata-description (SHOULD) — needs Resource metadata ===
-      if (!manifestResource) {
+      if (!metadataResource) {
         checks.push(
           untestableCheck(
             METADATA_DESCRIPTION_ID,
             METADATA_DESCRIPTION_ID,
             'SKILL.md resource description SHOULD match the frontmatter description.',
-            `SKILL.md ${manifestUri} is not listed in resources/list, so its Resource description metadata is not observable`,
+            `SKILL.md ${manifestUri} ${unobservable}, so its Resource description metadata is not observable`,
             [SEP_2640_REF],
             'WARNING'
           )
@@ -305,13 +338,19 @@ export class SkillsManifestScenario implements ClientScenario {
           skillsCheck(
             METADATA_DESCRIPTION_ID,
             'The SKILL.md resource description SHOULD be set from the frontmatter description.',
-            manifestResource.description === fmDescription
+            metadataResource.description === fmDescription
               ? 'SUCCESS'
               : 'WARNING',
-            manifestResource.description === fmDescription
-              ? { details: { description: fmDescription } }
+            metadataResource.description === fmDescription
+              ? {
+                  details: {
+                    description: fmDescription,
+                    source: metadataSource
+                  }
+                }
               : {
-                  errorMessage: `resource description ${JSON.stringify(manifestResource.description)} != frontmatter description ${JSON.stringify(fmDescription)}`
+                  errorMessage: `resource description ${JSON.stringify(metadataResource.description)} != frontmatter description ${JSON.stringify(fmDescription)}`,
+                  details: { source: metadataSource }
                 }
           )
         );

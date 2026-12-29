@@ -9,6 +9,7 @@ import {
   formatWireViolation
 } from '../../../validation/wire-schema';
 import { SkillsEnumerationScenario } from './enumeration';
+import { SkillsManifestScenario } from './manifest';
 import { SKILLS_EXTENSION_ID } from './helpers';
 
 // The fixture server below speaks the stateless lifecycle only; pin the
@@ -71,6 +72,14 @@ async function readJsonBody(
   >;
 }
 
+/** Resources the fixture serves beyond `skills/list` and `resources/read`. */
+interface FixtureResources {
+  /** The `resources/list` result; empty by default. */
+  listed?: object[];
+  /** `resources/directory/read` results, keyed by directory URI. */
+  directories?: Record<string, object[]>;
+}
+
 /**
  * A minimal SEP-2575 stateless server whose only interesting property is the
  * value it declares the skills extension with. Everything else answers just
@@ -79,7 +88,8 @@ async function readJsonBody(
 function startServerDeclaring(
   declared: unknown,
   skills: object[] = [],
-  files: Record<string, string> = {}
+  files: Record<string, string> = {},
+  { listed = [], directories = {} }: FixtureResources = {}
 ): Promise<{ url: string; server: Server }> {
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST') {
@@ -118,8 +128,15 @@ function startServerDeclaring(
       }
     }
     if (method === 'resources/list') {
-      send({ resources: [] });
+      send({ resources: listed });
       return;
+    }
+    if (method === 'resources/directory/read') {
+      const uri = (body.params as { uri?: string } | undefined)?.uri;
+      if (uri !== undefined && uri in directories) {
+        send({ resources: directories[uri] });
+        return;
+      }
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(
@@ -300,5 +317,96 @@ describe('SEP-2640 frontmatter identity', () => {
     });
     const checks = await checksFor({}, [entry], files);
     expect(checks.get(IDENTICAL_ID)?.status).toBe('FAILURE');
+  });
+});
+
+/**
+ * `skillmd-metadata-name` / `-description` read the SKILL.md Resource metadata
+ * from `resources/list`, or, when SKILL.md is unlisted and the server declares
+ * `directoryRead: true`, from the skill root's `resources/directory/read`
+ * children (issue #645).
+ */
+const METADATA_NAME_ID = 'sep-2640-skillmd-metadata-name';
+const METADATA_DESCRIPTION_ID = 'sep-2640-skillmd-metadata-description';
+
+const MANIFEST_URI = 'skill://demo/SKILL.md';
+const MANIFEST_TEXT =
+  '---\nname: demo\ndescription: Demo skill\n---\n\nBody.\n';
+
+function manifestResource(name = 'demo', description = 'Demo skill') {
+  return { uri: MANIFEST_URI, name, description, mimeType: 'text/markdown' };
+}
+
+async function manifestChecksFor(
+  declared: Record<string, unknown>,
+  resources: FixtureResources
+) {
+  const { url, server } = await startServerDeclaring(
+    declared,
+    [entryFor('demo')],
+    { [MANIFEST_URI]: MANIFEST_TEXT },
+    resources
+  );
+  try {
+    const checks = await new SkillsManifestScenario().run(
+      testContext(url, STATELESS)
+    );
+    return new Map(checks.map((c) => [c.id, c]));
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+}
+
+describe('SEP-2640 SKILL.md Resource metadata', () => {
+  test('a listed SKILL.md is read from resources/list', async () => {
+    const checks = await manifestChecksFor(
+      { directoryRead: true },
+      { listed: [manifestResource()] }
+    );
+    for (const id of [METADATA_NAME_ID, METADATA_DESCRIPTION_ID]) {
+      expect(checks.get(id)?.status).toBe('SUCCESS');
+      expect(checks.get(id)?.details?.source).toBe('resources/list');
+    }
+  });
+
+  test('an unlisted SKILL.md is read from resources/directory/read', async () => {
+    const checks = await manifestChecksFor(
+      { directoryRead: true },
+      { directories: { 'skill://demo': [manifestResource()] } }
+    );
+    for (const id of [METADATA_NAME_ID, METADATA_DESCRIPTION_ID]) {
+      expect(checks.get(id)?.status).toBe('SUCCESS');
+      expect(checks.get(id)?.details?.source).toBe('resources/directory/read');
+    }
+  });
+
+  test('a mismatched name from resources/directory/read is a WARNING', async () => {
+    const checks = await manifestChecksFor(
+      { directoryRead: true },
+      { directories: { 'skill://demo': [manifestResource('Demo')] } }
+    );
+    const name = checks.get(METADATA_NAME_ID);
+    expect(name?.status).toBe('WARNING');
+    expect(name?.errorMessage).toBe(
+      'resource name "Demo" != frontmatter name "demo"'
+    );
+    expect(name?.details?.source).toBe('resources/directory/read');
+    expect(checks.get(METADATA_DESCRIPTION_ID)?.status).toBe('SUCCESS');
+  });
+
+  test('an unlisted SKILL.md without directoryRead is not observable', async () => {
+    const checks = await manifestChecksFor(
+      {},
+      // Served, but not declared: the scenario must not call it.
+      { directories: { 'skill://demo': [manifestResource()] } }
+    );
+    for (const id of [METADATA_NAME_ID, METADATA_DESCRIPTION_ID]) {
+      const check = checks.get(id);
+      expect(check?.status).toBe('WARNING');
+      expect(check?.details?.untestable).toBe(true);
+      expect(check?.errorMessage).toMatch(
+        /is not listed in resources\/list, so its Resource \w+ metadata is not observable/
+      );
+    }
   });
 });
