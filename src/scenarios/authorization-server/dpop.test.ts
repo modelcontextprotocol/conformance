@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import express from 'express';
 import {
   createAuthServer,
   type AuthServerOptions
@@ -19,6 +20,12 @@ const statusOf = (
   id: string
 ): CheckStatus | undefined => checks.find((c) => c.id === id)?.status;
 
+/** What the scenario put on the wire for one token request. */
+interface TokenRequestSeen {
+  authorization: string | undefined;
+  body: Record<string, string>;
+}
+
 /**
  * Start an in-process test AS (real Express app, no mocks) with the given DPoP
  * options, run the scenario against its live URL, and return the emitted checks.
@@ -28,18 +35,45 @@ async function runAgainst(
   dpopOptions: Partial<AuthServerOptions>,
   // `false` means "send no client_id" — a plain `undefined` would re-trigger the
   // default via JS default-parameter semantics.
-  clientId: string | false = 'test-client-id'
+  clientId: string | false = 'test-client-id',
+  clientSecret?: string,
+  tokenRequests?: TokenRequestSeen[]
 ): Promise<ConformanceCheck[]> {
   const lifecycle = new ServerLifecycle();
-  const app = createAuthServer(testScenarioContext(), [], lifecycle.getUrl, {
-    loggingEnabled: false,
-    grantTypesSupported: ['authorization_code', 'refresh_token'],
-    ...dpopOptions
-  });
+  const authServer = createAuthServer(
+    testScenarioContext(),
+    [],
+    lifecycle.getUrl,
+    {
+      loggingEnabled: false,
+      grantTypesSupported: ['authorization_code', 'refresh_token'],
+      ...dpopOptions
+    }
+  );
+  let app = authServer;
+  if (tokenRequests) {
+    // The test AS answers a DPoP token request without exposing how the client
+    // authenticated, so record the request in front of it.
+    app = express();
+    app.use(express.urlencoded({ extended: true }));
+    app.post('/token', (req, _res, next) => {
+      tokenRequests.push({
+        authorization: req.headers.authorization,
+        body: req.body
+      });
+      next();
+    });
+    app.use(authServer);
+  }
   await lifecycle.start(app);
   try {
     return await new DPoPAuthorizationServerScenario().run(
-      { url: lifecycle.getUrl(), port: 45678, clientId: clientId || undefined },
+      {
+        url: lifecycle.getUrl(),
+        port: 45678,
+        clientId: clientId || undefined,
+        clientSecret
+      },
       {}
     );
   } finally {
@@ -132,6 +166,85 @@ describe('DPoPAuthorizationServerScenario — skip conditions', () => {
     expect(statusOf(checks, 'sep-1932-as-token-binding')).toBe('SKIPPED');
   });
 
+  it('skips token binding when the AS offers no client auth method the harness implements', async () => {
+    const checks = await runAgainst(
+      { ...COMPLIANT, tokenEndpointAuthMethodsSupported: ['private_key_jwt'] },
+      'test-client-id',
+      'test-client-secret'
+    );
+    expect(statusOf(checks, 'sep-1932-as-metadata-alg-values')).toBe('SUCCESS');
+    expect(statusOf(checks, 'sep-1932-as-no-none-alg')).toBe('SUCCESS');
+    const binding = checks.find((c) => c.id === 'sep-1932-as-token-binding');
+    expect(binding?.status).toBe('SKIPPED');
+    expect(binding?.errorMessage).toContain(
+      'neither client_secret_basic nor client_secret_post'
+    );
+  });
+
+  it('names the client authentication method when the token exchange fails for a non-DPoP reason', async () => {
+    // An AS enforcing a registered client_secret_post rejects our Basic auth.
+    const lifecycle = new ServerLifecycle();
+    const authServer = createAuthServer(
+      testScenarioContext(),
+      [],
+      lifecycle.getUrl,
+      {
+        loggingEnabled: false,
+        grantTypesSupported: ['authorization_code', 'refresh_token'],
+        tokenEndpointAuthMethodsSupported: [
+          'client_secret_basic',
+          'client_secret_post'
+        ],
+        ...COMPLIANT
+      }
+    );
+    const app = express();
+    let tokenRequest: { body: Record<string, string>; authorization?: string } =
+      { body: {} };
+    app.post('/token', express.urlencoded({ extended: false }), (req, res) => {
+      tokenRequest = {
+        body: req.body,
+        authorization: req.headers.authorization
+      };
+      res.status(401).json({ error: 'invalid_client' });
+    });
+    app.use(authServer);
+    await lifecycle.start(app);
+    let checks: ConformanceCheck[];
+    try {
+      checks = await new DPoPAuthorizationServerScenario().run(
+        {
+          url: lifecycle.getUrl(),
+          port: 45678,
+          clientId: 'test-client-id',
+          clientSecret: 'test-client-secret'
+        },
+        {}
+      );
+    } finally {
+      await lifecycle.stop();
+    }
+
+    const binding = checks.find((c) => c.id === 'sep-1932-as-token-binding');
+    expect(binding?.status).toBe('SKIPPED');
+    expect(binding?.errorMessage).toContain(
+      'client authentication=client_secret_basic'
+    );
+    expect(binding?.details).toMatchObject({
+      statusCode: 401,
+      error: 'invalid_client',
+      clientAuthMethod: 'client_secret_basic'
+    });
+
+    // Same request shape as authorization-code-grant: Basic credentials only,
+    // no client_id/client_secret in the body.
+    expect(tokenRequest.authorization).toBe(
+      `Basic ${Buffer.from('test-client-id:test-client-secret').toString('base64')}`
+    );
+    expect(tokenRequest.body).not.toHaveProperty('client_id');
+    expect(tokenRequest.body).not.toHaveProperty('client_secret');
+  });
+
   it('skips the whole scenario when the AS does not advertise DPoP support', async () => {
     // No dpop_signing_alg_values_supported → not a DPoP AS (RFC 9449 §5.1), so
     // the DPoP requirements do not apply: every check SKIPs rather than fails.
@@ -140,6 +253,70 @@ describe('DPoPAuthorizationServerScenario — skip conditions', () => {
       expect(statusOf(checks, id)).toBe('SKIPPED');
     }
     expect(checks.filter((c) => c.status === 'FAILURE')).toHaveLength(0);
+  });
+});
+
+describe('DPoPAuthorizationServerScenario — client authentication', () => {
+  const CLIENT_ID = 'test-client-id';
+  const CLIENT_SECRET = 'test-client-secret';
+  const BASIC = `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('authenticates with client_secret_basic when a secret is set, even if the AS also advertises none', async () => {
+    const tokenRequests: TokenRequestSeen[] = [];
+    const checks = await runAgainst(
+      {
+        ...COMPLIANT,
+        tokenEndpointAuthMethodsSupported: ['none', 'client_secret_basic']
+      },
+      CLIENT_ID,
+      CLIENT_SECRET,
+      tokenRequests
+    );
+    expect(statusOf(checks, 'sep-1932-as-token-binding')).toBe('SUCCESS');
+    expect(tokenRequests).toHaveLength(1);
+    expect(tokenRequests[0].authorization).toBe(BASIC);
+    expect(tokenRequests[0].body.client_secret).toBeUndefined();
+    expect(tokenRequests[0].body.client_id).toBeUndefined();
+  });
+
+  it('authenticates with client_secret_post when that is the only secret method advertised', async () => {
+    const tokenRequests: TokenRequestSeen[] = [];
+    const checks = await runAgainst(
+      {
+        ...COMPLIANT,
+        tokenEndpointAuthMethodsSupported: ['none', 'client_secret_post']
+      },
+      CLIENT_ID,
+      CLIENT_SECRET,
+      tokenRequests
+    );
+    expect(statusOf(checks, 'sep-1932-as-token-binding')).toBe('SUCCESS');
+    expect(tokenRequests).toHaveLength(1);
+    expect(tokenRequests[0].authorization).toBeUndefined();
+    expect(tokenRequests[0].body.client_id).toBe(CLIENT_ID);
+    expect(tokenRequests[0].body.client_secret).toBe(CLIENT_SECRET);
+  });
+
+  it('keeps authenticating on the use_dpop_nonce retry and warns about the none-only fallback once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const tokenRequests: TokenRequestSeen[] = [];
+    const checks = await runAgainst(
+      {
+        ...COMPLIANT,
+        tokenEndpointAuthMethodsSupported: ['none'],
+        dpopRequireNonce: true
+      },
+      CLIENT_ID,
+      CLIENT_SECRET,
+      tokenRequests
+    );
+    expect(statusOf(checks, 'sep-1932-as-token-binding')).toBe('SUCCESS');
+    expect(tokenRequests.map((r) => r.authorization)).toEqual([BASIC, BASIC]);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });
 
