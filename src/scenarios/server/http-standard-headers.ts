@@ -15,6 +15,7 @@
  */
 
 import http from 'http';
+import https from 'https';
 import {
   ClientScenario,
   ConformanceCheck,
@@ -129,7 +130,7 @@ function untestableMcpNameCases(checks: ConformanceCheck[], reason: string) {
 
 /**
  * Helper to send a raw HTTP POST request with custom headers.
- * Uses Node.js http.request to preserve exact header casing and values,
+ * Uses Node.js http/https to preserve exact header casing and values,
  * avoiding normalization that fetch()/Headers may apply.
  *
  * Every request declares the run's `specVersion` in both places the wire
@@ -143,17 +144,16 @@ async function sendRawRequest(
   headers: Record<string, string> = {}
 ): Promise<{ status: number; body: any; headers: http.IncomingHttpHeaders }> {
   const url = new URL(serverUrl);
+  const client = url.protocol === 'https:' ? https : http;
   const bodyStr = JSON.stringify({
     ...body,
     params: withRequestMeta(body.params, specVersion)
   });
 
   return new Promise((resolve, reject) => {
-    const req = http.request(
+    const req = client.request(
+      url,
       {
-        hostname: url.hostname,
-        port: url.port,
-        path: url.pathname,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
