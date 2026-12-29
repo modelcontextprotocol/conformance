@@ -6,6 +6,11 @@ import {
   ConformanceCheck
 } from '../../types';
 import { startCallbackServer } from '../authorization-server/auth/helpers/createCallbackServer';
+import {
+  selectTokenAuthMethod,
+  UNSUPPORTED_TOKEN_AUTH_METHODS_REASON,
+  type TokenAuthMethod
+} from '../authorization-server/auth/helpers/selectTokenAuthMethod';
 import { request } from 'undici';
 import { createHash, randomBytes } from 'crypto';
 import { AuthorizationServerOptions } from '../../schemas';
@@ -15,6 +20,16 @@ const REDIRECT_URI_ORIGIN = 'http://127.0.0.1';
 const REDIRECT_URI_PATH = '/callback';
 
 const REDACTED_KEYS = ['access_token', 'refresh_token', 'id_token'] as const;
+
+/** A non-200 token response, carrying what was sent so the check can report it. */
+class TokenEndpointError extends Error {
+  constructor(
+    message: string,
+    readonly details: Record<string, unknown>
+  ) {
+    super(message);
+  }
+}
 
 /**
  * Mask live token material so it never lands in checks.json. Keep a short
@@ -87,13 +102,9 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
 
       // Decide how we'll authenticate to the token endpoint *before*
       // binding a port and asking the user to open a browser.
-      const authMethod = this.selectTokenAuthMethod(metadata, options);
+      const authMethod = selectTokenAuthMethod(metadata, options.clientSecret);
       if (authMethod === null) {
-        return [
-          this.skippedCheck(
-            'Server does not support client_secret_post, client_secret_basic, or none auth methods'
-          )
-        ];
+        return [this.skippedCheck(UNSUPPORTED_TOKEN_AUTH_METHODS_REASON)];
       }
 
       const callback = startCallbackServer(options.port);
@@ -222,44 +233,11 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
     return code[0];
   }
 
-  private selectTokenAuthMethod(
-    metadata: any,
-    options: AuthorizationServerOptions
-  ): 'none' | 'client_secret_post' | 'client_secret_basic' | null {
-    // RFC 8414 §2: omitted token_endpoint_auth_methods_supported means
-    // the default is "client_secret_basic".
-    const authMethods: string[] =
-      metadata.token_endpoint_auth_methods_supported ?? ['client_secret_basic'];
-
-    // If the `clientSecret` option is not set, treat it as a public client.
-    if (!options.clientSecret) {
-      return 'none';
-    }
-    if (authMethods.includes('client_secret_basic')) {
-      return 'client_secret_basic';
-    }
-    if (authMethods.includes('client_secret_post')) {
-      return 'client_secret_post';
-    }
-    // If the only supported method is 'none' and the `clientSecret` option is set,
-    // fall back to 'client_secret_basic'.
-    if (authMethods.length === 1 && authMethods[0] === 'none') {
-      console.warn(
-        "WARN: `clientSecret` option is set but the authorization server only supports 'none' in token_endpoint_auth_methods_supported. " +
-          "Falling back to 'client_secret_basic'."
-      );
-      return 'client_secret_basic';
-    }
-    // client_secret_jwt / private_key_jwt / tls_client_auth are not yet
-    // implemented; skip rather than fail.
-    return null;
-  }
-
   private async requestToken(
     metadata: any,
     options: AuthorizationServerOptions,
     code: string,
-    authMethod: 'none' | 'client_secret_post' | 'client_secret_basic'
+    authMethod: TokenAuthMethod
   ): Promise<{ body: any; headers: any }> {
     if (!metadata?.token_endpoint) {
       throw new Error('Unable to obtain token endpoint from metadata');
@@ -301,7 +279,20 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
     });
 
     if (response.statusCode !== 200) {
-      throw new Error(`Invalid status code: ${response.statusCode}`);
+      let error: unknown;
+      try {
+        error = ((await response.body.json()) as any)?.error;
+      } catch {
+        // Non-JSON error body; report the status code alone.
+      }
+      throw new TokenEndpointError(
+        `Invalid status code: ${response.statusCode} (error=${error ?? 'none'}, client authentication=${authMethod})`,
+        {
+          statusCode: response.statusCode,
+          error: error ?? null,
+          clientAuthMethod: authMethod
+        }
+      );
     }
 
     const body = await response.body.json();
@@ -374,7 +365,8 @@ export class AuthorizationCodeGrantScenario implements ClientScenarioForAuthoriz
       status: 'FAILURE',
       timestamp: new Date().toISOString(),
       errorMessage: error instanceof Error ? error.message : String(error),
-      specReferences: [SpecReferences.OAUTH_2_1_AUTHORIZATION_CODE_GRANT]
+      specReferences: [SpecReferences.OAUTH_2_1_AUTHORIZATION_CODE_GRANT],
+      ...(error instanceof TokenEndpointError && { details: error.details })
     };
   }
 

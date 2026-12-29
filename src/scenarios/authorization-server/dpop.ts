@@ -36,6 +36,11 @@ import { request } from 'undici';
 import { createHash, randomBytes } from 'crypto';
 import { startCallbackServer } from './auth/helpers/createCallbackServer';
 import {
+  selectTokenAuthMethod,
+  UNSUPPORTED_TOKEN_AUTH_METHODS_REASON,
+  type TokenAuthMethod
+} from './auth/helpers/selectTokenAuthMethod';
+import {
   generateDpopKeyPair,
   buildDpopProof
 } from '../client/auth/helpers/dpopProof';
@@ -315,6 +320,23 @@ browser login + callback for login-gated servers.`;
       return;
     }
 
+    // Choose client authentication once, also BEFORE the interactive step, so an
+    // AS offering only unimplemented methods SKIPs up front and the fallback
+    // warning is not repeated on a use_dpop_nonce retry.
+    const authMethod = selectTokenAuthMethod(metadata, options.clientSecret);
+    if (authMethod === null) {
+      checks.push(
+        this.check('sep-1932-as-token-binding', 'SKIPPED', {
+          errorMessage: `${UNSUPPORTED_TOKEN_AUTH_METHODS_REASON}, so token binding cannot be exercised`,
+          details: {
+            token_endpoint_auth_methods_supported:
+              metadata.token_endpoint_auth_methods_supported ?? null
+          }
+        })
+      );
+      return;
+    }
+
     // Acquire the authorization code first, in its OWN try/catch, so a failure
     // here is reported as "could not obtain a code" and never conflated with a
     // token-exchange or binding problem below (which is what a single wrapping
@@ -344,7 +366,8 @@ browser login + callback for login-gated servers.`;
         code,
         codeVerifier,
         keyPair,
-        alg
+        alg,
+        authMethod
       );
 
       if (result.statusCode !== 200) {
@@ -360,11 +383,12 @@ browser login + callback for login-gated servers.`;
             {
               errorMessage: dpopRejection
                 ? `Authorization server rejected a valid DPoP proof (HTTP ${result.statusCode}, error=invalid_dpop_proof)`
-                : `Could not complete the token exchange for a non-DPoP reason (HTTP ${result.statusCode}, error=${result.body?.error ?? 'none'}); binding is inconclusive`,
+                : `Could not complete the token exchange for a non-DPoP reason (HTTP ${result.statusCode}, error=${result.body?.error ?? 'none'}, client authentication=${authMethod}); binding is inconclusive`,
               details: {
                 statusCode: result.statusCode,
                 error: result.body?.error ?? null,
-                alg
+                alg,
+                clientAuthMethod: authMethod
               }
             }
           )
@@ -432,26 +456,6 @@ browser login + callback for login-gated servers.`;
   }
 
   /**
-   * Choose a token-endpoint client-authentication method from the AS's
-   * advertised methods (RFC 8414 §2: an omitted list defaults to
-   * client_secret_basic). Mirrors the authorization-code-grant scenario's
-   * selection; unsupported methods (…_jwt / tls_client_auth) yield null.
-   */
-  private selectTokenAuthMethod(
-    metadata: Record<string, any>,
-    options: AuthorizationServerOptions
-  ): 'none' | 'client_secret_post' | 'client_secret_basic' | null {
-    const authMethods: string[] =
-      metadata.token_endpoint_auth_methods_supported ?? ['client_secret_basic'];
-    if (!options.clientSecret || authMethods.includes('none')) return 'none';
-    if (authMethods.includes('client_secret_post')) return 'client_secret_post';
-    if (authMethods.includes('client_secret_basic')) {
-      return 'client_secret_basic';
-    }
-    return null;
-  }
-
-  /**
    * Exchange the code with a DPoP proof, completing the nonce handshake if the
    * AS demands one (RFC 9449 §8): a `400 use_dpop_nonce` + `DPoP-Nonce` response
    * is retried once with the supplied nonce before the result is judged.
@@ -462,7 +466,8 @@ browser login + callback for login-gated servers.`;
     code: string,
     codeVerifier: string,
     keyPair: Awaited<ReturnType<typeof generateDpopKeyPair>>,
-    alg: string
+    alg: string,
+    authMethod: TokenAuthMethod
   ): Promise<TokenExchangeResult> {
     // RFC 9449 §4.2: htu carries no query/fragment, but RFC 6749 permits them in
     // the token endpoint URL — strip them so we don't build a proof our own (and
@@ -473,6 +478,7 @@ browser login + callback for login-gated servers.`;
       options,
       code,
       codeVerifier,
+      authMethod,
       await buildDpopProof({ keyPair, htm: 'POST', htu, alg })
     );
     if (
@@ -485,6 +491,7 @@ browser login + callback for login-gated servers.`;
         options,
         code,
         codeVerifier,
+        authMethod,
         await buildDpopProof({
           keyPair,
           htm: 'POST',
@@ -631,6 +638,7 @@ browser login + callback for login-gated servers.`;
     options: AuthorizationServerOptions,
     code: string,
     codeVerifier: string,
+    authMethod: TokenAuthMethod,
     proof?: string
   ): Promise<TokenExchangeResult> {
     const redirectUri = `${REDIRECT_URI_ORIGIN}:${options.port}${REDIRECT_URI_PATH}`;
@@ -638,8 +646,7 @@ browser login + callback for login-gated servers.`;
       grant_type: 'authorization_code',
       code,
       redirect_uri: redirectUri,
-      code_verifier: codeVerifier,
-      client_id: options.clientId!
+      code_verifier: codeVerifier
     });
     // RFC 8707: forward the resource parameter when supplied (aligns with #466).
     if (options.resource) {
@@ -651,15 +658,19 @@ browser login + callback for login-gated servers.`;
     if (proof) {
       headers['dpop'] = proof;
     }
-    // Client authentication per the AS's advertised methods (RFC 8414 default is
-    // client_secret_basic when the field is omitted). No secret → public client.
-    const authMethod = this.selectTokenAuthMethod(metadata, options);
-    if (authMethod === 'client_secret_basic' && options.clientSecret) {
-      const credentials = `${encodeURIComponent(options.clientId!)}:${encodeURIComponent(options.clientSecret)}`;
+    // Client authentication was chosen once up front by selectTokenAuthMethod.
+    // Same request shape as the authorization-code-grant scenario.
+    if (authMethod === 'none') {
+      // Public client (PKCE-only). RFC 6749 §3.2.1: client_id in the body.
+      params.set('client_id', options.clientId!);
+    } else if (authMethod === 'client_secret_post') {
+      params.set('client_id', options.clientId!);
+      params.set('client_secret', options.clientSecret!);
+    } else {
+      // RFC 6749 §2.3.1: form-urlencode each component before base64.
+      const credentials = `${encodeURIComponent(options.clientId!)}:${encodeURIComponent(options.clientSecret!)}`;
       headers['authorization'] =
         `Basic ${Buffer.from(credentials).toString('base64')}`;
-    } else if (authMethod === 'client_secret_post' && options.clientSecret) {
-      params.set('client_secret', options.clientSecret);
     }
 
     const res = await request(metadata.token_endpoint, {
