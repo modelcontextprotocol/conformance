@@ -75,6 +75,7 @@ import {
 
 import { DNSRebindingProtectionScenario } from './server/dns-rebinding';
 import { CachingScenario } from './server/caching';
+import { ServerAuthStateBindingScenario } from './server/auth/state-binding';
 
 // InputRequiredResult scenarios from (SEP-2322)
 import {
@@ -166,7 +167,12 @@ const pendingClientScenariosList: ClientScenario[] = [
   // `npm start -- server --scenario sep-2640-skills-* --url <fixture>`.
   new SkillsDirectoryReadScenario(),
   new SkillsEnumerationScenario(),
-  new SkillsManifestScenario()
+  new SkillsManifestScenario(),
+
+  // Authorization. Pending because the everything-server does not require a
+  // token; targeted runs point at a server that knows the scenario's tokens via
+  // `npm start -- server --scenario auth/state-binding --url <fixture>`.
+  new ServerAuthStateBindingScenario()
 ];
 
 // All client scenarios
@@ -233,6 +239,7 @@ const allClientScenariosList: ClientScenario[] = [
 
   // Security scenarios
   new DNSRebindingProtectionScenario(),
+  new ServerAuthStateBindingScenario(),
 
   // Caching scenarios (SEP-2549)
   new CachingScenario(),

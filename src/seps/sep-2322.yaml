@@ -27,6 +27,9 @@ requirements:
   - check: sep-2322-reject-tampered-state
     text: 'If requestState influences authorization, resource access, or business logic, servers MUST protect its integrity and MUST reject state that fails verification.'
 
+  - check: sep-2322-request-state-bound-to-user
+    text: 'servers SHOULD include the authenticated principal inside the integrity-protected requestState payload, rejecting state presented by a different principal.'
+
   - check: sep-2322-request-state-incomplete
     text: 'Servers MUST include at least one of inputRequests or requestState in every InputRequiredResult response.'
 
@@ -79,7 +82,7 @@ requirements:
   - text: 'servers MUST protect its integrity (e.g. HMAC or AEAD)'
     excluded: 'Internal implementation choice about encryption/signing; not observable at protocol level'
 
-  - text: 'servers SHOULD include the authenticated principal, a short expiry (TTL), and an identifier for the originating request inside the integrity-protected requestState payload and verify each on receipt'
+  - text: 'servers SHOULD include a short expiry (TTL) and an identifier for the originating request inside the integrity-protected requestState payload and verify each on receipt'
     excluded: 'Internal requestState format; not observable at protocol level'
 
   - text: 'Servers for which a given requestState must be consumed at most once MUST enforce that invariant server-side'
