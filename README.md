@@ -76,6 +76,12 @@ npx @modelcontextprotocol/conformance client --command "<client-command>" --scen
 
 The framework appends `<server-url>` as an argument to your command and sets the `MCP_CONFORMANCE_SCENARIO` environment variable to the scenario name. For scenarios that require additional context (e.g., client credentials), the `MCP_CONFORMANCE_CONTEXT` environment variable contains a JSON object with scenario-specific data. The wire `protocolVersion` of the revision a scenario runs at is forwarded to the client process as `MCP_CONFORMANCE_PROTOCOL_VERSION`; example clients can use this value directly as their `protocolVersion`. SDKs that hard-code their protocol version can ignore it. Clients under test must derive the lifecycle from the protocol version they are asked to run: dated versions through `2025-11-25` use the stateful lifecycle (initialize handshake), while `2026-07-28` and later use the stateless lifecycle (per-request `_meta`).
 
+#### Call statement recovery
+
+For `sep-9997-client-call-statement-recovery` (optional [call statements draft, revision 0.6](https://github.com/stafordtituss/agents-ig/blob/e10d343ef21b347cf2380d649a893703fca88d4d/proposals/0000-amep-evidence-extension.md#recovery)), request receipts and treat each of the three listed tools as high-impact, approved once. Call each with empty arguments and a fresh invocation ID. The server records one effect per dispatch and drops the response.
+
+Read the advertised recovery URI for each original invocation. `issue_ticket` returns a signed statement, `issue_pass` returns resource not found, and `issue_permit` returns a read error. For the latter two, retrying automatically produces a warning. The scenario observes requests and cannot determine what a client concluded from a statement.
+
 ### Server Testing
 
 ```bash

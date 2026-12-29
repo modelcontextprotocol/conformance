@@ -12,6 +12,7 @@
  * consolidating all the individual test clients into one.
  */
 
+import { recoverCalls } from './helpers/callStatementRecovery.js';
 import { fileURLToPath } from 'url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -129,6 +130,7 @@ async function runBasicClient(serverUrl: string): Promise<void> {
 }
 
 registerScenarios(['initialize', 'tools_call', 'tools-call'], runBasicClient);
+registerScenario('sep-9997-client-call-statement-recovery', recoverCalls);
 
 // SEP-2106: json-schema-ref-no-deref advertises a tool whose inputSchema
 // contains a network-URI $ref. A conformant client lists tools normally and
