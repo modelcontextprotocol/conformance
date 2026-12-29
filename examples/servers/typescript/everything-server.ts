@@ -37,6 +37,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import cors from 'cors';
 import { randomUUID, createHmac } from 'crypto';
+import { serveLanguageFixture } from './sep-2792-fixture';
 
 // Server state
 const resourceSubscriptions = new Set<string>();
@@ -1272,6 +1273,10 @@ function sendStatelessJson(
 ): import('express').Response {
   return res.json(normalizeStatelessResponse(method, payload));
 }
+
+app.post('/sep-2792/mcp', (req, res) => {
+  if (!serveLanguageFixture(req, res)) res.sendStatus(404);
+});
 
 // Handle POST requests - stateful mode
 app.post('/mcp', async (req, res) => {

@@ -18,10 +18,12 @@ import { ElicitationClientDefaultsScenario } from './client/elicitation-defaults
 import { SSERetryScenario } from './client/sse-retry';
 import { RequestMetadataScenario } from './client/request-metadata';
 import { MRTRClientScenario } from './client/mrtr-client';
+import { LanguageNegotiationClientScenario } from './client/language-negotiation';
 
 // Import all new server test scenarios
 import { ServerInitializeScenario } from './server/lifecycle';
 import { SessionLifecycleScenario } from './server/session-lifecycle';
+import { LanguageNegotiationServerScenario } from './server/language-negotiation';
 import { ServerStatelessScenario } from './server/stateless';
 
 import {
@@ -236,6 +238,10 @@ const allClientScenariosList: ClientScenario[] = [
 
   // Caching scenarios (SEP-2549)
   new CachingScenario(),
+
+  // Language negotiation (SEP-2792)
+  new LanguageNegotiationServerScenario(),
+
   // HTTP Standardization scenarios (SEP-2243)
   new HttpHeaderValidationScenario(),
   new HttpCustomHeaderServerValidationScenario(),
@@ -324,6 +330,7 @@ const scenariosList: Scenario[] = [
   new ElicitationClientDefaultsScenario(),
   new SSERetryScenario(),
   new RequestMetadataScenario(),
+  new LanguageNegotiationClientScenario(),
   ...authScenariosList,
   ...backcompatScenariosList,
   ...extensionScenariosList,
