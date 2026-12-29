@@ -423,7 +423,11 @@ The server MUST advertise \`io.modelcontextprotocol/tasks\` under
       const id = 'sep-2663-cancel-ack-empty-result';
       const name = 'TasksCancelEmptyAck';
       const description =
-        'tasks/cancel returns {resultType:"complete"} ack; status settles to cancelled';
+        'tasks/cancel returns an empty {resultType:"complete"} acknowledgement';
+      const cancelledId = 'sep-2663-tasks-get-status-cancelled';
+      const cancelledName = 'TasksGetCancelledStatus';
+      const cancelledDescription =
+        'The cancellable slow_compute fixture settles to cancelled after tasks/cancel';
       let cancelTaskId: string | undefined;
       try {
         const created = (await conn.request('tools/call', {
@@ -441,6 +445,15 @@ The server MUST advertise \`io.modelcontextprotocol/tasks\` under
             errorMessage: 'slow_compute did not create a task',
             specReferences: [SEP_2663_REF, SEP_2322_REF]
           });
+          checks.push(
+            untestableCheck(
+              cancelledId,
+              cancelledName,
+              cancelledDescription,
+              'slow_compute did not create a task, so its cancelled status could not be observed',
+              [SEP_2663_REF]
+            )
+          );
         } else {
           const ack = (await conn.request('tasks/cancel', {
             taskId: cancelTaskId
@@ -461,9 +474,16 @@ The server MUST advertise \`io.modelcontextprotocol/tasks\` under
               `cancel ack MUST NOT carry task-envelope fields; got: ${ackOffenders.join(', ')}`
             );
           }
-          // SEP-2663 §Task Cancellation: transition to `cancelled` is not
-          // guaranteed; record the settled status as diagnostic detail only.
-          const after = await waitForTerminal(conn, cancelTaskId);
+          // SEP-2663 §Task Cancellation only obligates the server to
+          // acknowledge, so a polling failure belongs to the cancelled-status
+          // check, not to the acknowledgement.
+          let after: Awaited<ReturnType<typeof waitForTerminal>> | undefined;
+          let pollError: unknown;
+          try {
+            after = await waitForTerminal(conn, cancelTaskId);
+          } catch (error) {
+            pollError = error;
+          }
           checks.push({
             id,
             name,
@@ -472,11 +492,47 @@ The server MUST advertise \`io.modelcontextprotocol/tasks\` under
             timestamp: new Date().toISOString(),
             errorMessage: errs.length > 0 ? errs.join('; ') : undefined,
             specReferences: [SEP_2663_REF, SEP_2322_REF],
-            details: { cancelAck: ack, statusAfterCancel: after.status }
+            details: after
+              ? { cancelAck: ack, statusAfterCancel: after.status }
+              : { cancelAck: ack }
           });
+          if (after) {
+            checks.push({
+              id: cancelledId,
+              name: cancelledName,
+              description: cancelledDescription,
+              status: after.status === 'cancelled' ? 'SUCCESS' : 'FAILURE',
+              timestamp: new Date().toISOString(),
+              errorMessage:
+                after.status === 'cancelled'
+                  ? undefined
+                  : `slow_compute fixture contract requires status:"cancelled" after cancellation while running; got ${JSON.stringify(after.status)}`,
+              specReferences: [SEP_2663_REF],
+              details: { statusAfterCancel: after.status }
+            });
+          } else {
+            checks.push(
+              untestableCheck(
+                cancelledId,
+                cancelledName,
+                cancelledDescription,
+                `could not observe the slow_compute status after tasks/cancel: ${errMsg(pollError)}`,
+                [SEP_2663_REF]
+              )
+            );
+          }
         }
       } catch (error) {
         checks.push(failureCheck(id, name, description, error, [SEP_2663_REF]));
+        checks.push(
+          untestableCheck(
+            cancelledId,
+            cancelledName,
+            cancelledDescription,
+            `could not complete the slow_compute cancellation probe: ${errMsg(error)}`,
+            [SEP_2663_REF]
+          )
+        );
       }
     }
 
