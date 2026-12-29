@@ -74,6 +74,7 @@ import {
 } from './server/prompts';
 
 import { DNSRebindingProtectionScenario } from './server/dns-rebinding';
+import { HttpRequestSecurityScenario } from './server/http-request-security';
 import { CachingScenario } from './server/caching';
 
 // InputRequiredResult scenarios from (SEP-2322)
@@ -233,6 +234,8 @@ const allClientScenariosList: ClientScenario[] = [
 
   // Security scenarios
   new DNSRebindingProtectionScenario(),
+  // Host, CORS and Content-Type rules for localhost servers (SEP-3609)
+  new HttpRequestSecurityScenario(),
 
   // Caching scenarios (SEP-2549)
   new CachingScenario(),

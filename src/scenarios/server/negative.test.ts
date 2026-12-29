@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import path from 'path';
 import { DNSRebindingProtectionScenario } from './dns-rebinding';
+import { HttpRequestSecurityScenario } from './http-request-security';
 import { ResourcesNotFoundErrorScenario } from './resources';
 import { CachingScenario } from './caching';
 import { ToolsListScenario } from './tools';
@@ -502,6 +503,93 @@ describe('Server scenario negative tests', () => {
           'bad tool name': expect.stringMatching(/invalid:/)
         })
       });
+    }, 10000);
+  });
+
+  describe('http-request-security (SEP-3609)', () => {
+    let serverProcess: ChildProcess | null = null;
+    const PORT = 3010;
+
+    beforeAll(async () => {
+      serverProcess = await startServer(
+        path.join(
+          process.cwd(),
+          'examples/servers/typescript/sep-3609-broken-server.ts'
+        ),
+        PORT
+      );
+    }, 35000);
+
+    afterAll(async () => {
+      await stopServer(serverProcess);
+    });
+
+    it('emits FAILURE for every SEP-3609 server check against a server that validates only Origin, allows every origin and accepts any Content-Type', async () => {
+      const scenario = new HttpRequestSecurityScenario();
+      const checks = await scenario.run(
+        testContext(`http://localhost:${PORT}/mcp`, DRAFT_SPEC_VERSION)
+      );
+      const byId = (id: string) => checks.filter((c) => c.id === id);
+
+      // The baseline request succeeded, so these are real verdicts.
+      expect(checks.filter((c) => c.details?.untestable)).toEqual([]);
+
+      // Untrusted Host: all four requests were processed, and answered 200.
+      for (const id of [
+        'sep-3609-untrusted-host-rejected',
+        'sep-3609-rejection-status'
+      ]) {
+        const emitted = byId(id);
+        expect(emitted).toHaveLength(4);
+        for (const check of emitted) {
+          expect(check.status).toBe('FAILURE');
+          expect(check.details?.statusCode).toBe(200);
+        }
+      }
+
+      // CORS: the preflight and the POST both carry the wildcard. The POST is
+      // refused (the fixture validates Origin), which does not excuse it.
+      const cors = byId('sep-3609-cors-restricted');
+      expect(cors.map((c) => c.name)).toEqual([
+        'CorsRestricted_Preflight',
+        'CorsRestricted_Post'
+      ]);
+      for (const check of cors) {
+        expect(check.status).toBe('FAILURE');
+        expect(check.details?.accessControlAllowOrigin).toEqual(['*']);
+      }
+      expect(cors[1].details?.statusCode).toBe(403);
+
+      // Content-Type: the five POSTs that must get 415 were answered 200.
+      // The application/json one with a charset is accepted, as it should be.
+      const contentType = byId('sep-3609-server-content-type');
+      const rejected = contentType.filter((c) =>
+        c.name.startsWith('ContentTypeRejected_')
+      );
+      expect(rejected).toHaveLength(5);
+      for (const check of rejected) {
+        expect(check.status).toBe('FAILURE');
+        expect(check.details?.statusCode).toBe(200);
+      }
+      const accepted = contentType.filter(
+        (c) => !c.name.startsWith('ContentTypeRejected_')
+      );
+      expect(accepted.map((c) => [c.name, c.status])).toEqual([
+        ['ContentTypeAccepted_JsonWithCharset', 'SUCCESS']
+      ]);
+    }, 15000);
+
+    it('passes dns-rebinding-protection, which forges Host and Origin together', async () => {
+      const checks = await new DNSRebindingProtectionScenario().run(
+        testContext(`http://localhost:${PORT}/mcp`, STATELESS)
+      );
+
+      expect(
+        checks.find((c) => c.id === 'localhost-host-rebinding-rejected')?.status
+      ).toBe('SUCCESS');
+      expect(
+        checks.find((c) => c.id === 'localhost-host-valid-accepted')?.status
+      ).toBe('SUCCESS');
     }, 10000);
   });
 

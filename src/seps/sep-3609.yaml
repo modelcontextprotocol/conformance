@@ -1,0 +1,18 @@
+sep: 3609
+spec_url: https://modelcontextprotocol.io/specification/draft/basic/transports/streamable-http
+requirements:
+  - check: sep-3609-untrusted-host-rejected
+    text: 'Before processing an MCP request, a server MUST verify that at least one of the following is true: The request is authorized (e.g., its `Authorization` header carries a valid access token). The server is public. The operator has explicitly configured it to accept requests from anyone on the internet. The host is trusted. `Host` (`:authority` in HTTP/2 and later) names `localhost`, an IP address, or a host the operator has allowed.'
+  - check: sep-3609-rejection-status
+    text: 'The server MUST reject all other MCP requests with HTTP 403, or 401 if it supports authorization.'
+  - check: sep-3609-cors-restricted
+    text: 'Other servers MUST limit CORS to specific origins the operator has allowed.'
+  - check: sep-3609-client-content-type
+    text: 'Clients MUST send POST requests with `Content-Type: application/json`.'
+  - check: sep-3609-server-content-type
+    text: 'Servers MUST reject a POST with HTTP 415 if that header is missing or names another media type, ignoring parameters.'
+
+  - text: 'When running locally, servers SHOULD bind only to localhost (127.0.0.1) rather than all network interfaces (0.0.0.0).'
+    excluded: 'The interface a server binds to is not protocol-observable.'
+  - text: 'Except for public servers, servers SHOULD authenticate every request.'
+    excluded: 'Depends on deployment: whether a server is public, and what it authenticates with, are operator choices the harness cannot observe.'

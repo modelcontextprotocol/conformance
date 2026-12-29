@@ -61,7 +61,7 @@ jobs:
         run: |
           node dist/index.js sdk "$SDK_REF" --mode client --suite all -o results || true
           node dist/index.js sdk "$SDK_REF" --mode server --suite all --skip-build -o results || true
-          node dist/index.js sdk "$SDK_REF" --mode client --suite draft --spec-version draft --skip-build -o results || true
+          node dist/index.js sdk "$SDK_REF" --mode client --suite all --spec-version draft --skip-build -o results || true
           node dist/index.js sdk "$SDK_REF" --mode server --suite draft --spec-version draft --skip-build -o results || true
 
       - name: Fail if no results were produced
