@@ -18,6 +18,12 @@ import { ElicitationClientDefaultsScenario } from './client/elicitation-defaults
 import { SSERetryScenario } from './client/sse-retry';
 import { RequestMetadataScenario } from './client/request-metadata';
 import { MRTRClientScenario } from './client/mrtr-client';
+import { FileUploadsClientUploadScenario } from './files/client-upload';
+import { FileUploadsClientDownloadScenario } from './files/client-download';
+import {
+  FileUploadsServerUploadScenario,
+  FileUploadsServerDownloadScenario
+} from './files/server';
 
 // Import all new server test scenarios
 import { ServerInitializeScenario } from './server/lifecycle';
@@ -128,6 +134,11 @@ import {
 import { JsonSchemaRefDerefScenario } from './client/json-schema-ref-deref';
 import { JsonSchema2020_12PreservationScenario } from './client/json-schema-2020-12-preservation';
 
+const fileUploadsServerScenarios = [
+  new FileUploadsServerUploadScenario(),
+  new FileUploadsServerDownloadScenario()
+];
+
 // Pending client scenarios (not yet fully tested/implemented)
 const pendingClientScenariosList: ClientScenario[] = [
   // JSON Schema 2020-12 (SEP-1613)
@@ -159,6 +170,9 @@ const pendingClientScenariosList: ClientScenario[] = [
   new TasksStatusNotificationsScenario(),
   new TasksRequiredTaskErrorScenario(),
   new TasksMrtrCompositionScenario(),
+
+  // File Uploads uses its dedicated storage and save profiles.
+  ...fileUploadsServerScenarios,
 
   // SEP-2640 Skills extension. Pending because the everything-server does not
   // implement io.modelcontextprotocol/skills; targeted runs point at a
@@ -253,6 +267,8 @@ const allClientScenariosList: ClientScenario[] = [
   new TasksRequiredTaskErrorScenario(),
   new TasksMrtrCompositionScenario(),
 
+  ...fileUploadsServerScenarios,
+
   // InputRequiredResult scenarios (SEP-2322)
   new InputRequiredResultBasicElicitationScenario(),
   new InputRequiredResultBasicSamplingScenario(),
@@ -317,6 +333,11 @@ export const clientScenariosForAuthorizationServer = new Map<
   ])
 );
 
+const fileUploadsClientScenarios = [
+  new FileUploadsClientUploadScenario(),
+  new FileUploadsClientDownloadScenario()
+];
+
 // All client test scenarios (core + backcompat + extensions)
 const scenariosList: Scenario[] = [
   new InitializeScenario(),
@@ -327,6 +348,7 @@ const scenariosList: Scenario[] = [
   ...authScenariosList,
   ...backcompatScenariosList,
   ...extensionScenariosList,
+  ...fileUploadsClientScenarios,
 
   // MRTR client conformance (SEP-2322)
   new MRTRClientScenario(),
@@ -408,7 +430,9 @@ export function listCoreScenarios(): string[] {
 }
 
 export function listExtensionScenarios(): string[] {
-  return extensionScenariosList.map((scenario) => scenario.name);
+  return [...extensionScenariosList, ...fileUploadsClientScenarios].map(
+    (scenario) => scenario.name
+  );
 }
 
 export function listBackcompatScenarios(): string[] {

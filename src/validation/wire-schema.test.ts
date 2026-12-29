@@ -1,5 +1,11 @@
 import { createServer, type Server } from 'http';
-import { sendStatelessRequest } from '../connection/stateless';
+import { FILES_EXTENSION_ID } from '../types';
+import {
+  buildStandardHeaders,
+  sendStatelessRequest,
+  withRequestMeta
+} from '../connection/stateless';
+import { createServerStateless } from '../mock-server';
 import {
   resetWireValidation,
   specDispatchMaps,
@@ -17,6 +23,12 @@ const META = {
   'io.modelcontextprotocol/protocolVersion': STATELESS,
   'io.modelcontextprotocol/clientInfo': { name: 'c', version: '1' },
   'io.modelcontextprotocol/clientCapabilities': { sampling: {} }
+};
+
+const stagedUploadResult = {
+  resultType: 'upload_required',
+  uploads: [{ fileId: 'file-1', path: '/upload', credentials: 'omit' }],
+  requestState: 'opaque-state'
 };
 
 /** The exact hallucinated shape PR #376 fixed: an array instead of a
@@ -96,6 +108,25 @@ describe('wireSchemaErrors', () => {
     ]);
   });
 
+  it('rejects mixed JSON-RPC envelopes before classifying them', () => {
+    const call = {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: withRequestMeta({ name: 'save_to_folder' })
+    };
+    const error = { code: -32602, message: 'Invalid arguments' };
+    for (const message of [
+      { ...call, result: stagedUploadResult },
+      { ...call, error },
+      { jsonrpc: '2.0', id: 2, result: stagedUploadResult, error }
+    ]) {
+      expect(wireSchemaErrors(STATELESS, message)).toEqual([
+        'JSONRPCMessage: invalid JSON-RPC response envelope'
+      ]);
+    }
+  });
+
   it('validates results against the typed result definition for the request method', () => {
     // 2026-07-28 results must carry resultType / ttlMs / cacheScope.
     const errors = wireSchemaErrors(
@@ -130,6 +161,43 @@ describe('wireSchemaErrors', () => {
         'tools/call'
       )
     ).toEqual([]);
+  });
+
+  it('validates the upload_required envelope while leaving extension fields to the scenario', () => {
+    const upload = {
+      jsonrpc: '2.0',
+      id: 3,
+      result: stagedUploadResult
+    };
+    expect(wireSchemaErrors(STATELESS, upload, 'tools/call')).toEqual([]);
+    expect(
+      wireSchemaErrors(
+        STATELESS,
+        { ...upload, result: { resultType: 'upload_required' } },
+        'tools/call'
+      )
+    ).toEqual([]);
+    expect(
+      wireSchemaErrors(STATELESS, { ...upload, id: false }, 'tools/call')
+    ).not.toEqual([]);
+  });
+
+  it('restricts upload_required to tools/call on supported revisions', () => {
+    const upload = { jsonrpc: '2.0', id: 3, result: stagedUploadResult };
+    expect(wireSchemaErrors(STATELESS, upload, 'tools/list')).toEqual([
+      expect.stringContaining('upload_required requires tools/call')
+    ]);
+    expect(wireSchemaErrors('2025-11-25', upload, 'tools/call')).toEqual([
+      expect.stringContaining('MCP 2026-07-28 or later')
+    ]);
+    // A response with the core tool fields still cannot use an ineligible discriminator.
+    expect(
+      wireSchemaErrors(
+        '2025-11-25',
+        { ...upload, result: { ...stagedUploadResult, content: [] } },
+        'tools/call'
+      )
+    ).not.toEqual([]);
   });
 
   it('names an unrecognised resultType when the result then fails its typed definition', () => {
@@ -174,6 +242,197 @@ describe('wireSchemaErrors', () => {
 });
 
 describe('wire-schema choke points and checks', () => {
+  it.each([
+    ['absent', {}, 'FAILURE'],
+    [
+      'download only',
+      { extensions: { [FILES_EXTENSION_ID]: { download: {} } } },
+      'FAILURE'
+    ],
+    [
+      'upload',
+      { extensions: { [FILES_EXTENSION_ID]: { upload: {} } } },
+      'SUCCESS'
+    ]
+  ] as const)(
+    'checks upload_required against the request extension settings (%s)',
+    async (_name, capabilities, status) => {
+      const { url, server } = await listen((raw) => ({
+        status: 200,
+        body: {
+          jsonrpc: '2.0',
+          id: JSON.parse(raw).id,
+          result: stagedUploadResult
+        }
+      }));
+      try {
+        await sendStatelessRequest(url, 'tools/call', {
+          name: 'save_to_folder',
+          _meta: { 'io.modelcontextprotocol/clientCapabilities': capabilities }
+        });
+        const [check] = wireSchemaChecks(STATELESS);
+        expect(check).toMatchObject({ id: 'wire-schema-valid', status });
+        if (status === 'FAILURE') {
+          expect(check.errorMessage).toContain(
+            'the tools/call request must declare upload support'
+          );
+          expect(JSON.stringify(check)).not.toContain(
+            stagedUploadResult.requestState
+          );
+        }
+      } finally {
+        server.close();
+      }
+    }
+  );
+
+  it('dispatches a valid tools/call with deeply nested arguments', async () => {
+    const fixture = await createServerStateless(
+      {
+        'tools/call': () => ({
+          content: [{ type: 'text', text: 'Dispatched' }]
+        })
+      },
+      STATELESS,
+      { host: '127.0.0.1' }
+    );
+    try {
+      const value = JSON.parse('['.repeat(4000) + 'null' + ']'.repeat(4000));
+      const params = withRequestMeta({ name: 'nested', arguments: { value } });
+      const response = await fetch(fixture.url, {
+        method: 'POST',
+        headers: buildStandardHeaders('tools/call', params),
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params
+        })
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        result: { content: [{ type: 'text', text: 'Dispatched' }] }
+      });
+      expect(wireSchemaChecks(STATELESS)).toEqual([
+        expect.objectContaining({
+          status: 'SUCCESS',
+          details: { messagesValidated: 2, violations: [] }
+        })
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('redacts File Uploads payloads before recording invalid envelopes', () => {
+    const secrets = {
+      url: 'https://storage.example/upload?sig=synthetic-signature',
+      header: 'synthetic-header-value',
+      field: 'synthetic-form-value',
+      state: 'synthetic-request-state',
+      data: 'c3ludGhldGljIGZpbGU='
+    };
+    validateWireMessage(
+      STATELESS,
+      {
+        jsonrpc: '2.0',
+        id: false,
+        result: {
+          resultType: 'upload_required',
+          uploads: [
+            {
+              fileId: 'file-1',
+              url: secrets.url,
+              headers: { 'X-Storage-Token': secrets.header },
+              form: { fields: [{ name: 'policy', value: secrets.field }] }
+            }
+          ],
+          requestState: secrets.state
+        }
+      },
+      {
+        origin: 'implementation',
+        context: 'upload response',
+        requestMethod: 'tools/call'
+      }
+    );
+    validateWireMessage(
+      STATELESS,
+      {
+        jsonrpc: '2.0',
+        id: false,
+        method: 'tools/call',
+        params: {
+          name: 'save_to_folder',
+          _meta: META,
+          arguments: {
+            file: {
+              id: 'file-1',
+              mimeType: 'text/plain',
+              size: 14,
+              data: secrets.data
+            }
+          }
+        }
+      },
+      { origin: 'implementation', context: 'undeclared inline request' }
+    );
+    validateWireMessage(
+      STATELESS,
+      {
+        jsonrpc: '2.0',
+        id: false,
+        result: {
+          resultType: 'complete',
+          content: [{ type: 'text', text: secrets.url }],
+          _meta: { [FILES_EXTENSION_ID]: { downloads: [{ url: secrets.url }] } }
+        }
+      },
+      {
+        origin: 'implementation',
+        context: 'download response',
+        requestMethod: 'tools/call'
+      }
+    );
+
+    const { violations } = takeWireViolations();
+    expect(violations).toHaveLength(3);
+    for (const violation of violations) {
+      expect(violation.message).toBe('[File Uploads payload redacted]');
+      expect(violation.errors.join(' ')).toContain('RequestId');
+    }
+    const details = JSON.stringify(violations);
+    for (const secret of Object.values(secrets))
+      expect(details).not.toContain(secret);
+  });
+
+  it('redacts a malformed reply when the request identifies File Uploads', async () => {
+    const state = 'synthetic-state-echoed-as-result-type';
+    const { url, server } = await listen(() => ({
+      status: 200,
+      body: { jsonrpc: '2.0', id: 1, result: { resultType: state } }
+    }));
+    try {
+      const response = await sendStatelessRequest(url, 'tools/call', {
+        name: 'save_to_folder',
+        requestState: state,
+        _meta: {
+          ...META,
+          'io.modelcontextprotocol/clientCapabilities': {
+            extensions: { [FILES_EXTENSION_ID]: { upload: {} } }
+          }
+        }
+      });
+      expect(response.body?.result?.resultType).toBe(state);
+      const [check] = wireSchemaChecks(STATELESS);
+      expect(check.status).toBe('FAILURE');
+      expect(check.errorMessage).toContain('CallToolResult');
+      expect(JSON.stringify(check)).not.toContain(state);
+    } finally {
+      server.close();
+    }
+  });
+
   it('records a failing wire-schema-valid check when the implementation sends the PR #376 shape', async () => {
     const { url, server } = await listen(() => ({
       status: 400,

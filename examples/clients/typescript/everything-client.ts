@@ -50,6 +50,11 @@ import {
   STATELESS_META_BASE,
   useStatelessLifecycle
 } from './helpers/mcpSession.js';
+import {
+  runFilesDownloadClient,
+  runFilesUploadClient
+} from './file-uploads.js';
+import { connectTypeScriptSdk } from './file-uploads-sdk.js';
 
 /**
  * Fixed client metadata URL for CIMD conformance tests.
@@ -976,6 +981,12 @@ async function runMRTRClient(serverUrl: string): Promise<void> {
 }
 
 registerScenario('sep-2322-client-request-state', runMRTRClient);
+registerScenario('file-uploads-client-upload', (url) =>
+  runFilesUploadClient(url, undefined, connectTypeScriptSdk)
+);
+registerScenario('file-uploads-client-download', (url) =>
+  runFilesDownloadClient(url, false, connectTypeScriptSdk)
+);
 
 // ============================================================================
 // WIF JWT-bearer scenario

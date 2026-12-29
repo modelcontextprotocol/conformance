@@ -3,6 +3,7 @@
 import { Command } from 'commander';
 import { ZodError } from 'zod';
 import { promises as fs } from 'fs';
+import { constants as osConstants } from 'node:os';
 import {
   runConformanceTest,
   printClientResults,
@@ -275,6 +276,25 @@ program
   )
   .option('--verbose', 'Show verbose output')
   .action(async (options, cmd) => {
+    const interruption = new AbortController();
+    let relayWindowEndsAt = 0;
+    const onInterrupt = (signal: NodeJS.Signals) => {
+      const now = performance.now();
+      if (interruption.signal.aborted) {
+        if (signal === interruption.signal.reason && now < relayWindowEndsAt) {
+          return;
+        }
+        console.error(`Client run stopped by ${signal}.`);
+        process.exit(128 + osConstants.signals[signal]);
+      }
+      // npm and tsx can relay the terminal signal to the runner again.
+      relayWindowEndsAt = now + 250;
+      interruption.abort(signal);
+    };
+    if (options.command) {
+      process.on('SIGINT', onInterrupt);
+      process.on('SIGTERM', onInterrupt);
+    }
     try {
       const timeout = parseInt(options.timeout, 10);
       const verbose = options.verbose ?? false;
@@ -361,7 +381,8 @@ program
                   runSpecVersion,
                   // a requirement set decides membership, so its choice outranks a
                   // scenario's own applicability window at the pinned revision
-                  options.force || Boolean(requirements)
+                  options.force || Boolean(requirements),
+                  interruption.signal
                 )
               );
               return {
@@ -390,6 +411,7 @@ program
             }
           })
         );
+        interruption.signal.throwIfAborted();
 
         console.log('\n=== SUITE SUMMARY ===\n');
 
@@ -447,6 +469,7 @@ program
           const expectedFailuresConfig = await loadExpectedFailures(
             options.expectedFailures
           );
+          interruption.signal.throwIfAborted();
           const baselineScenarios = expectedFailuresConfig.client ?? [];
           // Under a requirement set, the baseline judges scored scenarios only:
           // a not_scored scenario cannot fail the run, so it must not surface
@@ -510,8 +533,10 @@ program
         timeout,
         outputDir,
         specVersionFilter,
-        options.force ?? false
+        options.force ?? false,
+        interruption.signal
       );
+      interruption.signal.throwIfAborted();
 
       // Inapplicable scenario/spec-version combination (already logged by
       // the runner). Not a failure: exit 0.
@@ -530,6 +555,7 @@ program
         const expectedFailuresConfig = await loadExpectedFailures(
           options.expectedFailures
         );
+        interruption.signal.throwIfAborted();
         const baselineScenarios = expectedFailuresConfig.client ?? [];
         const baselineResult = evaluateBaseline(
           [{ scenario: validated.scenario, checks: result.checks }],
@@ -541,6 +567,11 @@ program
 
       process.exit(overallFailure ? 1 : 0);
     } catch (error) {
+      if (interruption.signal.aborted) {
+        const signal = interruption.signal.reason as 'SIGINT' | 'SIGTERM';
+        console.error(`Client run interrupted by ${signal}.`);
+        process.exit(128 + osConstants.signals[signal]);
+      }
       if (error instanceof ZodError) {
         console.error('Validation error:');
         error.issues.forEach((err) => {
@@ -552,6 +583,9 @@ program
       }
       console.error('Client test error:', error);
       process.exit(1);
+    } finally {
+      process.off('SIGINT', onInterrupt);
+      process.off('SIGTERM', onInterrupt);
     }
   });
 

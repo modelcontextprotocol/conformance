@@ -29,6 +29,12 @@ export interface ConnectOptions {
   capabilities?: Record<string, unknown>;
   /** Client info advertised at bootstrap; defaults to the harness's own info. */
   clientInfo?: { name: string; version: string };
+  /** Redact wire diagnostics for a stateless scenario carrying opaque data. */
+  redactWirePayloads?: boolean;
+  /** Require a stateless response envelope that answers the outgoing JSON-RPC ID. */
+  requireMatchingResponseId?: boolean;
+  /** Cancel requests on the stateless connection. */
+  signal?: AbortSignal;
 }
 
 export interface Connection {
@@ -50,6 +56,14 @@ export interface Connection {
     params?: Record<string, unknown>,
     extraHeaders?: Record<string, string>
   ): Promise<R>;
+
+  /** Return the result and the HTTP endpoint that delivered it. Available on
+   * stateless connections for resolving File Uploads path targets. */
+  requestWithEndpoint?<R = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+    extraHeaders?: Record<string, string>
+  ): Promise<{ result: R; endpoint: string }>;
 
   /**
    * All notifications received over this connection's lifetime, in arrival
@@ -83,6 +97,8 @@ export interface Connection {
 export interface RunContext {
   serverUrl: string;
   specVersion: SpecVersion;
+  /** The runner aborts this signal when the scenario reaches its timeout. */
+  signal?: AbortSignal;
   /**
    * Open a version-appropriate connection to the server-under-test.
    * Scenarios that test the connection mechanics themselves (initialize,
