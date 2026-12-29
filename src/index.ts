@@ -803,6 +803,10 @@ program
     'Canonical URI of the MCP server the token is for (RFC 8707 resource parameter)'
   )
   .option(
+    '--cimd-document-base-url <url>',
+    'Base URL for CIMD test documents (public https URL fronting local port 3001, or loopback http://127.0.0.1:<port>)'
+  )
+  .option(
     '-p, --port <port>',
     'Port for the local OAuth callback server; register http://127.0.0.1:<port>/callback as a redirect URI',
     (value) => Number(value),

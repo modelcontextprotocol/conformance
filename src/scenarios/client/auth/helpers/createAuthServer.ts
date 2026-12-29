@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import { createHash } from 'crypto';
+import { request } from 'undici';
 import type { ConformanceCheck } from '../../../../types';
 import type { ScenarioContext } from '../../../../mock-server';
 import { specVersionAtLeast } from '../../../../types';
@@ -164,6 +165,20 @@ export interface AuthServerOptions {
   tokenEndpointAuthMethodsSupported?: string[];
   tokenEndpointAuthSigningAlgValuesSupported?: string[];
   clientIdMetadataDocumentSupported?: boolean;
+  /**
+   * Opt-in CIMD enforcement for authorization-server tests. When true (with
+   * `clientIdMetadataDocumentSupported: true`), `/authorize` fetches the
+   * document at `client_id`, checks exact `client_id` match (RFC 3986 §6.2.1),
+   * and validates `redirect_uri` against `redirect_uris`. Left false by default
+   * so existing client scenarios using non-resolving fixture URLs keep working.
+   */
+  validateClientIdMetadataDocument?: boolean;
+  /**
+   * Negative-test mode for CIMD enforcement:
+   *  - 'skip-client-id-check' — fetch the document and check `redirect_uris`,
+   *    but omit the `doc.client_id === client_id` comparison.
+   */
+  cimdMisbehavior?: 'skip-client-id-check';
   /** Set to true to NOT advertise registration_endpoint (for pre-registration tests) */
   disableDynamicRegistration?: boolean;
   /** PKCE code_challenge_methods_supported. Set to null to omit from metadata. Default: ['S256'] */
@@ -256,6 +271,8 @@ export function createAuthServer(
     tokenEndpointAuthMethodsSupported = ['none'],
     tokenEndpointAuthSigningAlgValuesSupported,
     clientIdMetadataDocumentSupported,
+    validateClientIdMetadataDocument = false,
+    cimdMisbehavior,
     disableDynamicRegistration = false,
     codeChallengeMethodsSupported = ['S256'],
     issParameterSupported = true,
@@ -406,93 +423,118 @@ export function createAuthServer(
     res.json(metadata);
   });
 
-  app.get(authRoutes.authorization_endpoint, (req: Request, res: Response) => {
-    const timestamp = new Date().toISOString();
-    checks.push({
-      id: 'authorization-request',
-      name: 'AuthorizationRequest',
-      description: 'Client made authorization request',
-      status: 'SUCCESS',
-      timestamp,
-      specReferences: [SpecReferences.OAUTH_2_1_AUTHORIZATION_ENDPOINT],
-      details: {
-        query: req.query
-      }
-    });
-
-    // PKCE: Store code_challenge for later verification
-    const codeChallenge = req.query.code_challenge as string | undefined;
-    const codeChallengeMethod = req.query.code_challenge_method as
-      | string
-      | undefined;
-    storedCodeChallenge = codeChallenge;
-
-    // PKCE: Check code_challenge is present
-    checks.push({
-      id: 'pkce-code-challenge-sent',
-      name: 'PKCE Code Challenge',
-      description: codeChallenge
-        ? 'Client sent code_challenge in authorization request'
-        : 'Client MUST send code_challenge in authorization request',
-      status: codeChallenge ? 'SUCCESS' : 'FAILURE',
-      timestamp,
-      specReferences: [SpecReferences.MCP_PKCE]
-    });
-
-    // PKCE: Check S256 method is used
-    checks.push({
-      id: 'pkce-s256-method-used',
-      name: 'PKCE S256 Method',
-      description:
-        codeChallengeMethod === 'S256'
-          ? 'Client used S256 code challenge method'
-          : 'Client MUST use S256 code challenge method when technically capable',
-      status: codeChallengeMethod === 'S256' ? 'SUCCESS' : 'FAILURE',
-      timestamp,
-      specReferences: [SpecReferences.MCP_PKCE],
-      details: {
-        method: codeChallengeMethod || 'not specified'
-      }
-    });
-
-    // Track scopes from authorization request for token issuance
-    const scopeParam = req.query.scope as string | undefined;
-    lastAuthorizationScopes = scopeParam ? scopeParam.split(' ') : [];
-
-    if (onAuthorizationRequest) {
-      onAuthorizationRequest({
-        clientId: req.query.client_id as string | undefined,
-        scope: scopeParam,
-        resource: req.query.resource as string | undefined,
-        timestamp
+  app.get(
+    authRoutes.authorization_endpoint,
+    async (req: Request, res: Response) => {
+      const timestamp = new Date().toISOString();
+      checks.push({
+        id: 'authorization-request',
+        name: 'AuthorizationRequest',
+        description: 'Client made authorization request',
+        status: 'SUCCESS',
+        timestamp,
+        specReferences: [SpecReferences.OAUTH_2_1_AUTHORIZATION_ENDPOINT],
+        details: {
+          query: req.query
+        }
       });
-    }
 
-    const redirectUri = req.query.redirect_uri as string;
-    const state = req.query.state as string;
-    const redirectUrl = new URL(redirectUri);
-    redirectUrl.searchParams.set('code', 'test-auth-code');
-    if (state) {
-      redirectUrl.searchParams.set('state', state);
-    }
+      // PKCE: Store code_challenge for later verification
+      const codeChallenge = req.query.code_challenge as string | undefined;
+      const codeChallengeMethod = req.query.code_challenge_method as
+        | string
+        | undefined;
+      storedCodeChallenge = codeChallenge;
 
-    // ISS: Include iss parameter in redirect if configured. The 'correct'
-    // value must equal the metadata `issuer` exactly (RFC 9207 §2.4 simple
-    // string comparison), so honor the same metadataIssuer override the
-    // metadata document does.
-    if (issInRedirect === 'correct') {
-      redirectUrl.searchParams.set('iss', resolveIssuer());
-    } else if (issInRedirect === 'wrong') {
-      redirectUrl.searchParams.set('iss', 'https://evil.example.com');
-    } else if (issInRedirect === 'normalized') {
-      // Normalization-equivalent variant of the correct issuer: identical
-      // after RFC 3986 scheme-based normalization (trailing slash on an
-      // empty path) but different under simple string comparison.
-      redirectUrl.searchParams.set('iss', `${resolveIssuer()}/`);
-    }
+      // PKCE: Check code_challenge is present
+      checks.push({
+        id: 'pkce-code-challenge-sent',
+        name: 'PKCE Code Challenge',
+        description: codeChallenge
+          ? 'Client sent code_challenge in authorization request'
+          : 'Client MUST send code_challenge in authorization request',
+        status: codeChallenge ? 'SUCCESS' : 'FAILURE',
+        timestamp,
+        specReferences: [SpecReferences.MCP_PKCE]
+      });
 
-    res.redirect(redirectUrl.toString());
-  });
+      // PKCE: Check S256 method is used
+      checks.push({
+        id: 'pkce-s256-method-used',
+        name: 'PKCE S256 Method',
+        description:
+          codeChallengeMethod === 'S256'
+            ? 'Client used S256 code challenge method'
+            : 'Client MUST use S256 code challenge method when technically capable',
+        status: codeChallengeMethod === 'S256' ? 'SUCCESS' : 'FAILURE',
+        timestamp,
+        specReferences: [SpecReferences.MCP_PKCE],
+        details: {
+          method: codeChallengeMethod || 'not specified'
+        }
+      });
+
+      // Track scopes from authorization request for token issuance
+      const scopeParam = req.query.scope as string | undefined;
+      lastAuthorizationScopes = scopeParam ? scopeParam.split(' ') : [];
+
+      if (onAuthorizationRequest) {
+        onAuthorizationRequest({
+          clientId: req.query.client_id as string | undefined,
+          scope: scopeParam,
+          resource: req.query.resource as string | undefined,
+          timestamp
+        });
+      }
+
+      const redirectUri = req.query.redirect_uri as string;
+      if (
+        validateClientIdMetadataDocument &&
+        clientIdMetadataDocumentSupported
+      ) {
+        const clientId =
+          typeof req.query.client_id === 'string'
+            ? req.query.client_id
+            : undefined;
+        const validation = await validateCimdAuthorizationRequest(
+          clientId,
+          redirectUri,
+          cimdMisbehavior
+        );
+        if (!validation.ok) {
+          res.status(400).json({
+            error: 'invalid_client',
+            error_description: validation.error
+          });
+          return;
+        }
+      }
+
+      const state = req.query.state as string;
+      const redirectUrl = new URL(redirectUri);
+      redirectUrl.searchParams.set('code', 'test-auth-code');
+      if (state) {
+        redirectUrl.searchParams.set('state', state);
+      }
+
+      // ISS: Include iss parameter in redirect if configured. The 'correct'
+      // value must equal the metadata `issuer` exactly (RFC 9207 §2.4 simple
+      // string comparison), so honor the same metadataIssuer override the
+      // metadata document does.
+      if (issInRedirect === 'correct') {
+        redirectUrl.searchParams.set('iss', resolveIssuer());
+      } else if (issInRedirect === 'wrong') {
+        redirectUrl.searchParams.set('iss', 'https://evil.example.com');
+      } else if (issInRedirect === 'normalized') {
+        // Normalization-equivalent variant of the correct issuer: identical
+        // after RFC 3986 scheme-based normalization (trailing slash on an
+        // empty path) but different under simple string comparison.
+        redirectUrl.searchParams.set('iss', `${resolveIssuer()}/`);
+      }
+
+      res.redirect(redirectUrl.toString());
+    }
+  );
 
   app.post(authRoutes.token_endpoint, async (req: Request, res: Response) => {
     const timestamp = new Date().toISOString();
@@ -785,4 +827,89 @@ export function createAuthServer(
   });
 
   return app;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]'
+  );
+}
+
+async function validateCimdAuthorizationRequest(
+  clientId: string | undefined,
+  redirectUri: string | undefined,
+  cimdMisbehavior: AuthServerOptions['cimdMisbehavior']
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!clientId) {
+    return { ok: false, error: 'Missing client_id' };
+  }
+  let parsedClientId: URL;
+  try {
+    parsedClientId = new URL(clientId);
+  } catch {
+    return { ok: false, error: 'client_id is not a valid URL' };
+  }
+  const allowedScheme =
+    parsedClientId.protocol === 'https:' ||
+    (parsedClientId.protocol === 'http:' &&
+      isLoopbackHost(parsedClientId.hostname));
+  if (!allowedScheme || parsedClientId.hash) {
+    return {
+      ok: false,
+      error:
+        'client_id URL must use https (or loopback http) without a fragment'
+    };
+  }
+
+  let doc: Record<string, unknown>;
+  try {
+    const response = await request(clientId, {
+      method: 'GET',
+      headersTimeout: 5000,
+      bodyTimeout: 5000
+    });
+    if (response.statusCode !== 200) {
+      await response.body.text().catch(() => undefined);
+      return {
+        ok: false,
+        error: `Failed to fetch client metadata document (HTTP ${response.statusCode})`
+      };
+    }
+    const body = await response.body.json();
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      return {
+        ok: false,
+        error: 'Client metadata document must be a JSON object'
+      };
+    }
+    doc = body as Record<string, unknown>;
+  } catch (error) {
+    return {
+      ok: false,
+      error: `Failed to fetch client metadata document: ${error instanceof Error ? error.message : String(error)}`
+    };
+  }
+
+  if (
+    cimdMisbehavior !== 'skip-client-id-check' &&
+    doc.client_id !== clientId
+  ) {
+    return {
+      ok: false,
+      error: 'Client metadata document client_id does not match URL'
+    };
+  }
+
+  if (
+    !Array.isArray(doc.redirect_uris) ||
+    typeof redirectUri !== 'string' ||
+    !doc.redirect_uris.includes(redirectUri)
+  ) {
+    return {
+      ok: false,
+      error: 'redirect_uri is not listed in client metadata document'
+    };
+  }
+
+  return { ok: true };
 }
