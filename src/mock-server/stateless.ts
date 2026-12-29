@@ -252,8 +252,17 @@ export async function createServerStateless(
     if (!handler) {
       return error(404, -32601, `Method not found: ${method}`);
     }
+    // The client closing the response before the result was written is the
+    // 2026-07-28 Streamable HTTP cancellation signal; expose it to the handler.
+    const closed = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) closed.abort();
+    });
     try {
-      const result = await handler(params, req.body as JSONRPCRequest);
+      const result = await handler(params, req.body as JSONRPCRequest, {
+        signal: closed.signal
+      });
+      if (closed.signal.aborted) return;
       return sendJson(
         200,
         {
@@ -264,6 +273,7 @@ export async function createServerStateless(
         method
       );
     } catch (e) {
+      if (closed.signal.aborted) return;
       return error(500, -32603, e instanceof Error ? e.message : String(e));
     }
   });

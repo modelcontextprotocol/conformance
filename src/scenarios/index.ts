@@ -18,6 +18,7 @@ import { ElicitationClientDefaultsScenario } from './client/elicitation-defaults
 import { SSERetryScenario } from './client/sse-retry';
 import { RequestMetadataScenario } from './client/request-metadata';
 import { MRTRClientScenario } from './client/mrtr-client';
+import { RequestTimeoutScenario } from './client/request-timeout';
 
 // Import all new server test scenarios
 import { ServerInitializeScenario } from './server/lifecycle';
@@ -324,6 +325,8 @@ const scenariosList: Scenario[] = [
   new ElicitationClientDefaultsScenario(),
   new SSERetryScenario(),
   new RequestMetadataScenario(),
+  // Request timeouts and cancellation on timeout (SHOULDs; not in core)
+  new RequestTimeoutScenario(),
   ...authScenariosList,
   ...backcompatScenariosList,
   ...extensionScenariosList,

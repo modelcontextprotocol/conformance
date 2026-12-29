@@ -117,6 +117,9 @@ not_scored:
   - scenario: json-schema-2020-12-preservation
     leg: client
     reason: added-after-release
+  - scenario: client-request-timeout
+    leg: client
+    reason: added-after-release
   - scenario: json-schema-2020-12
     leg: server
     reason: pending

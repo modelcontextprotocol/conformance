@@ -21,9 +21,20 @@ export type RequestHandlers = Record<
   string,
   (
     params: Record<string, unknown>,
-    request: JSONRPCRequest
+    request: JSONRPCRequest,
+    extra: RequestHandlerExtra
   ) => unknown | Promise<unknown>
 >;
+
+export interface RequestHandlerExtra {
+  /**
+   * Aborted when the client closes the HTTP response for this request before
+   * the handler's result was sent (stateless impl only: on 2026-07-28 that is
+   * the cancellation signal on Streamable HTTP). Never aborts under the
+   * stateful impl, where cancellation is a `notifications/cancelled` request.
+   */
+  signal: AbortSignal;
+}
 
 export interface MockServer {
   /** Full URL of the `/mcp` endpoint. */

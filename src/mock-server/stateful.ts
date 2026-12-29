@@ -17,6 +17,10 @@ import { isSpecVersion, type SpecVersion } from '../types';
 import { validateWireMessage } from '../validation/wire-schema';
 import type { MockServer, RequestHandlers } from './index';
 
+// Stateful revisions cancel with a `notifications/cancelled` request, which a
+// scenario reads from `recorded`; a closed stream is not a cancellation there.
+const NEVER_ABORTED = new AbortController().signal;
+
 const CAPABILITY_BY_PREFIX: Record<string, string> = {
   tools: 'tools',
   prompts: 'prompts',
@@ -62,11 +66,17 @@ export async function createServerStateful(
         method: z.literal(method),
         params: z.unknown().optional()
       });
-      server.setRequestHandler(schema, async (request) => {
+      server.setRequestHandler(schema, async (request, sdkExtra) => {
         try {
           const result = (await handler(
             (request.params ?? {}) as Record<string, unknown>,
-            request as JSONRPCRequest
+            // The SDK strips the envelope; put the id back for scenarios.
+            {
+              jsonrpc: '2.0',
+              id: sdkExtra.requestId,
+              ...request
+            } as JSONRPCRequest,
+            { signal: NEVER_ABORTED }
           )) as Record<string, unknown>;
           // The SDK builds the response envelope; validate the
           // harness-authored result against its typed definition.
