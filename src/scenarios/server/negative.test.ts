@@ -5,6 +5,7 @@ import type { AddressInfo } from 'net';
 import path from 'path';
 import { DNSRebindingProtectionScenario } from './dns-rebinding';
 import { ResourcesNotFoundErrorScenario } from './resources';
+import { PromptsGetErrorsScenario } from './prompts';
 import { CachingScenario } from './caching';
 import { ToolsListScenario } from './tools';
 import {
@@ -502,6 +503,42 @@ describe('Server scenario negative tests', () => {
           'bad tool name': expect.stringMatching(/invalid:/)
         })
       });
+    }, 10000);
+  });
+
+  describe('prompts-get-errors', () => {
+    let serverProcess: ChildProcess | null = null;
+    const PORT = 3010;
+
+    beforeAll(async () => {
+      serverProcess = await startServer(
+        path.join(
+          process.cwd(),
+          'examples/servers/typescript/prompts-get-errors-empty-result.ts'
+        ),
+        PORT
+      );
+    }, 35000);
+
+    afterAll(async () => {
+      await stopServer(serverProcess);
+    });
+
+    it('emits WARNING for invalid name and missing argument when server returns an empty result', async () => {
+      const scenario = new PromptsGetErrorsScenario();
+      const checks = await scenario.run(
+        testContext(`http://localhost:${PORT}/mcp`, STATELESS)
+      );
+
+      const invalidName = checks.find(
+        (c) => c.id === 'prompts-get-invalid-name'
+      );
+      expect(invalidName?.status).toBe('WARNING');
+
+      const missingArg = checks.find(
+        (c) => c.id === 'prompts-get-missing-argument'
+      );
+      expect(missingArg?.status).toBe('WARNING');
     }, 10000);
   });
 

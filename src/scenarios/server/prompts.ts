@@ -3,7 +3,7 @@
  */
 
 import { ClientScenario, ConformanceCheck } from '../../types';
-import type { RunContext } from '../../connection';
+import { JsonRpcError, type RunContext } from '../../connection';
 import type {
   ListPromptsResult,
   GetPromptResult
@@ -468,6 +468,149 @@ Implement a prompt named \`test_prompt_with_image\` with no arguments that retur
           }
         ]
       });
+    }
+
+    return checks;
+  }
+}
+
+export class PromptsGetErrorsScenario implements ClientScenario {
+  name = 'prompts-get-errors';
+  readonly source = { introducedIn: '2025-11-25' } as const;
+  description = `Test error codes returned by \`prompts/get\` for invalid prompt names and missing required arguments.
+
+**Server Implementation Requirements:**
+
+**Endpoint**: \`prompts/get\`
+
+Per the MCP prompts specification, servers **SHOULD** return standard JSON-RPC error code \`-32602\` (Invalid params) for:
+- An invalid (unknown) prompt name
+- Missing required arguments on \`test_prompt_with_arguments\` (requires \`arg1\` and \`arg2\`)
+
+This scenario reuses the existing \`test_prompt_with_arguments\` fixture prompt.`;
+
+  async run(ctx: RunContext): Promise<ConformanceCheck[]> {
+    const checks: ConformanceCheck[] = [];
+    const specReferences = [
+      {
+        id: 'MCP-Prompts-Error-Handling',
+        url: 'https://modelcontextprotocol.io/specification/2025-11-25/server/prompts#error-handling'
+      }
+    ];
+
+    let conn;
+    try {
+      conn = await ctx.connect();
+    } catch (error) {
+      const msg = `Failed to connect: ${error instanceof Error ? error.message : String(error)}`;
+      checks.push({
+        id: 'prompts-get-invalid-name',
+        name: 'PromptsGetInvalidName',
+        description:
+          'Server returns -32602 (Invalid params) for an unknown prompt name (SHOULD)',
+        status: 'FAILURE',
+        timestamp: new Date().toISOString(),
+        errorMessage: msg,
+        specReferences
+      });
+      checks.push({
+        id: 'prompts-get-missing-argument',
+        name: 'PromptsGetMissingArgument',
+        description:
+          'Server returns -32602 (Invalid params) for a missing required prompt argument (SHOULD)',
+        status: 'FAILURE',
+        timestamp: new Date().toISOString(),
+        errorMessage: msg,
+        specReferences
+      });
+      return checks;
+    }
+
+    try {
+      // Check 1: unknown prompt name SHOULD return -32602
+      const unknownName = 'nonexistent-prompt-for-conformance-testing';
+      let invalidNameResult: GetPromptResult | undefined;
+      let invalidNameError: unknown;
+      try {
+        invalidNameResult = await conn.request<GetPromptResult>('prompts/get', {
+          name: unknownName
+        });
+      } catch (error) {
+        invalidNameError = error;
+      }
+
+      const invalidNameRpcError =
+        invalidNameError instanceof JsonRpcError ? invalidNameError : undefined;
+      let invalidNameMessage: string | undefined;
+      if (invalidNameResult !== undefined) {
+        invalidNameMessage =
+          'Server returned a result instead of a -32602 error for an unknown prompt name. This is a SHOULD requirement.';
+      } else if (invalidNameRpcError === undefined) {
+        invalidNameMessage = `Expected JSON-RPC error -32602, got: ${invalidNameError instanceof Error ? invalidNameError.message : String(invalidNameError)}`;
+      } else if (invalidNameRpcError.code !== -32602) {
+        invalidNameMessage = `Expected error code -32602 (Invalid params), got ${invalidNameRpcError.code}. This is a SHOULD requirement.`;
+      }
+
+      checks.push({
+        id: 'prompts-get-invalid-name',
+        name: 'PromptsGetInvalidName',
+        description:
+          'Server returns -32602 (Invalid params) for an unknown prompt name (SHOULD)',
+        status: invalidNameMessage === undefined ? 'SUCCESS' : 'WARNING',
+        timestamp: new Date().toISOString(),
+        errorMessage: invalidNameMessage,
+        specReferences,
+        details: {
+          requestedName: unknownName,
+          receivedErrorCode: invalidNameRpcError?.code,
+          receivedResult: invalidNameResult !== undefined
+        }
+      });
+
+      // Check 2: missing required argument (arg2) SHOULD return -32602
+      let missingArgResult: GetPromptResult | undefined;
+      let missingArgError: unknown;
+      try {
+        missingArgResult = await conn.request<GetPromptResult>('prompts/get', {
+          name: 'test_prompt_with_arguments',
+          arguments: {
+            arg1: 'testValue1'
+          }
+        });
+      } catch (error) {
+        missingArgError = error;
+      }
+
+      const missingArgRpcError =
+        missingArgError instanceof JsonRpcError ? missingArgError : undefined;
+      let missingArgMessage: string | undefined;
+      if (missingArgResult !== undefined) {
+        missingArgMessage =
+          'Server returned a result instead of a -32602 error when required argument arg2 was omitted. This is a SHOULD requirement.';
+      } else if (missingArgRpcError === undefined) {
+        missingArgMessage = `Expected JSON-RPC error -32602, got: ${missingArgError instanceof Error ? missingArgError.message : String(missingArgError)}`;
+      } else if (missingArgRpcError.code !== -32602) {
+        missingArgMessage = `Expected error code -32602 (Invalid params), got ${missingArgRpcError.code}. This is a SHOULD requirement.`;
+      }
+
+      checks.push({
+        id: 'prompts-get-missing-argument',
+        name: 'PromptsGetMissingArgument',
+        description:
+          'Server returns -32602 (Invalid params) for a missing required prompt argument (SHOULD)',
+        status: missingArgMessage === undefined ? 'SUCCESS' : 'WARNING',
+        timestamp: new Date().toISOString(),
+        errorMessage: missingArgMessage,
+        specReferences,
+        details: {
+          promptName: 'test_prompt_with_arguments',
+          omittedArgument: 'arg2',
+          receivedErrorCode: missingArgRpcError?.code,
+          receivedResult: missingArgResult !== undefined
+        }
+      });
+    } finally {
+      await conn.close();
     }
 
     return checks;
