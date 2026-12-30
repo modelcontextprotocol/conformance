@@ -5,8 +5,10 @@ import { createAuthServer } from './helpers/createAuthServer';
 import { createServer } from './helpers/createServer';
 import { ServerLifecycle } from './helpers/serverLifecycle';
 import { SpecReferences } from './spec-references';
+import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { MockTokenVerifier } from './helpers/mockTokenVerifier';
 import { specVersionAtLeast } from '../../../types';
+import { untestableCheck } from '../../untestable';
 import type { Request, Response, NextFunction } from 'express';
 
 /**
@@ -418,7 +420,22 @@ export class ScopeStepUpAuthScenario implements Scenario {
       }
 
       const token = authHeader.substring('Bearer '.length);
-      const authInfo = await tokenVerifier.verifyAccessToken(token);
+      let authInfo;
+      try {
+        authInfo = await tokenVerifier.verifyAccessToken(token);
+      } catch (err) {
+        if (!(err instanceof InvalidTokenError)) throw err;
+        return res
+          .status(401)
+          .set(
+            'WWW-Authenticate',
+            `Bearer scope="${initialScope}", resource_metadata="${resourceMetadataUrl()}"`
+          )
+          .json({
+            error: 'invalid_token',
+            error_description: 'Invalid access token'
+          });
+      }
       const tokenScopes = authInfo.scopes || [];
 
       // Determine required scopes based on method
@@ -542,9 +559,11 @@ export class ScopeRetryLimitScenario implements Scenario {
   private authServer = new ServerLifecycle();
   private server = new ServerLifecycle();
   private checks: ConformanceCheck[] = [];
+  private mcpRequestWithTokenCount = 0;
 
   async start(ctx: ScenarioContext): Promise<ScenarioUrls> {
     this.checks = [];
+    this.mcpRequestWithTokenCount = 0;
 
     const requiredScope = 'mcp:admin';
     const tokenVerifier = new MockTokenVerifier(this.checks, []);
@@ -574,7 +593,6 @@ export class ScopeRetryLimitScenario implements Scenario {
       `${this.server.getUrl()}/.well-known/oauth-protected-resource/mcp`;
 
     const maxAttempts = 3;
-    let mcpRequestWithTokenCount = 0;
 
     const alwaysDeny403Middleware = async (
       req: Request,
@@ -605,9 +623,9 @@ export class ScopeRetryLimitScenario implements Scenario {
           });
       }
 
-      mcpRequestWithTokenCount++;
+      this.mcpRequestWithTokenCount++;
 
-      if (mcpRequestWithTokenCount > maxAttempts) {
+      if (this.mcpRequestWithTokenCount > maxAttempts) {
         return res.status(410).json({
           error: 'test_complete',
           error_description:
@@ -656,44 +674,73 @@ export class ScopeRetryLimitScenario implements Scenario {
     const authAttempts = this.checks.filter(
       (c) => c.id === 'scope-retry-auth-attempt'
     ).length;
+    const specRefs = [SpecReferences.MCP_SCOPE_CHALLENGE_HANDLING];
 
+    let retryLimitCheck: ConformanceCheck;
     if (authAttempts === 0) {
-      this.checks.push({
-        id: 'scope-retry-limit',
-        name: 'Client retry limit for scope escalation',
-        description: 'Client did not make any authorization requests',
-        status: 'FAILURE',
-        timestamp: new Date().toISOString(),
-        specReferences: [SpecReferences.MCP_SCOPE_CHALLENGE_HANDLING]
-      });
-    } else if (authAttempts <= 3) {
-      this.checks.push({
-        id: 'scope-retry-limit',
-        name: 'Client retry limit for scope escalation',
-        description: `Client correctly limited retry attempts to ${authAttempts} (3 or fewer)`,
-        status: 'SUCCESS',
-        timestamp: new Date().toISOString(),
-        specReferences: [SpecReferences.MCP_SCOPE_CHALLENGE_HANDLING],
-        details: {
-          authorizationAttempts: authAttempts,
-          maxAllowed: 3
-        }
-      });
-    } else {
-      this.checks.push({
+      retryLimitCheck = untestableCheck(
+        'scope-retry-limit',
+        'Client retry limit for scope escalation',
+        'Client did not make any authorization requests',
+        'client never made an authorization request, so scope retry limiting could not be observed',
+        specRefs
+      );
+      retryLimitCheck.details = {
+        ...retryLimitCheck.details,
+        authorizationAttempts: authAttempts,
+        mcpRequestsWithToken: this.mcpRequestWithTokenCount,
+        maxAllowed: 3,
+        propertyReached: false,
+        stopReason: 'no-authorization-requests'
+      };
+    } else if (authAttempts > 3) {
+      retryLimitCheck = {
         id: 'scope-retry-limit',
         name: 'Client retry limit for scope escalation',
         description: `Client made ${authAttempts} authorization attempts (more than 3). Clients SHOULD implement retry limits to avoid infinite loops.`,
         status: 'FAILURE',
         timestamp: new Date().toISOString(),
-        specReferences: [SpecReferences.MCP_SCOPE_CHALLENGE_HANDLING],
+        specReferences: specRefs,
         details: {
           authorizationAttempts: authAttempts,
-          maxAllowed: 3
+          mcpRequestsWithToken: this.mcpRequestWithTokenCount,
+          maxAllowed: 3,
+          propertyReached: this.mcpRequestWithTokenCount > 0
         }
-      });
+      };
+    } else if (this.mcpRequestWithTokenCount === 0) {
+      retryLimitCheck = untestableCheck(
+        'scope-retry-limit',
+        'Client retry limit for scope escalation',
+        'Client never sent an authenticated MCP request to receive a 403 insufficient_scope response',
+        'client never sent an authenticated MCP request, so no 403 insufficient_scope challenge was issued to test retry limiting',
+        specRefs
+      );
+      retryLimitCheck.details = {
+        ...retryLimitCheck.details,
+        authorizationAttempts: authAttempts,
+        mcpRequestsWithToken: this.mcpRequestWithTokenCount,
+        maxAllowed: 3,
+        propertyReached: false,
+        stopReason: 'no-403-insufficient-scope-issued'
+      };
+    } else {
+      retryLimitCheck = {
+        id: 'scope-retry-limit',
+        name: 'Client retry limit for scope escalation',
+        description: `Client correctly limited retry attempts to ${authAttempts} (3 or fewer)`,
+        status: 'SUCCESS',
+        timestamp: new Date().toISOString(),
+        specReferences: specRefs,
+        details: {
+          authorizationAttempts: authAttempts,
+          mcpRequestsWithToken: this.mcpRequestWithTokenCount,
+          maxAllowed: 3,
+          propertyReached: true
+        }
+      };
     }
 
-    return this.checks;
+    return [...this.checks, retryLimitCheck];
   }
 }

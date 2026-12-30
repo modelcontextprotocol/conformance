@@ -13,8 +13,10 @@ import { ScenarioUrls } from '../../../types';
 import { createAuthServer } from './helpers/createAuthServer';
 import { createServer } from './helpers/createServer';
 import { ServerLifecycle } from './helpers/serverLifecycle';
+import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { MockTokenVerifier } from './helpers/mockTokenVerifier';
 import { SpecReferences } from './spec-references';
+import { untestableCheck } from '../../untestable';
 
 export class AuthorizationServerMigrationScenario implements Scenario {
   name = 'auth/authorization-server-migration';
@@ -32,6 +34,7 @@ export class AuthorizationServerMigrationScenario implements Scenario {
 
     /** AS₁ issues a recognizable client_id so AS₂ can detect cross-AS reuse. */
     const AS1_CLIENT_ID = 'as1-client-id-LEAKED-IF-SEEN-AT-AS2';
+    let as2AuthOrTokenContacted = false;
     let as2SawRegister = false;
     let as2SawAs1ClientId = false;
     let as2SawAs1ClientIdAtToken = false;
@@ -54,13 +57,16 @@ export class AuthorizationServerMigrationScenario implements Scenario {
         return { clientId: 'as2-client-id', clientSecret: 'as2-client-secret' };
       },
       onAuthorizationRequest: (data) => {
+        as2AuthOrTokenContacted = true;
         if (data.clientId === AS1_CLIENT_ID) as2SawAs1ClientId = true;
       },
       onTokenRequest: (data) => {
-        const cid =
-          data.body.client_id ??
-          this.basicAuthClientId(data.authorizationHeader);
-        if (cid === AS1_CLIENT_ID) as2SawAs1ClientIdAtToken = true;
+        as2AuthOrTokenContacted = true;
+        const bodyCid = data.body.client_id;
+        const basicCid = this.basicAuthClientId(data.authorizationHeader);
+        if (bodyCid === AS1_CLIENT_ID || basicCid === AS1_CLIENT_ID) {
+          as2SawAs1ClientIdAtToken = true;
+        }
         const scopes = data.scope ? data.scope.split(' ') : ['mcp:basic'];
         const token = `test-token-as2-${Date.now()}`;
         tokenVerifier.registerToken(token, scopes);
@@ -100,7 +106,19 @@ export class AuthorizationServerMigrationScenario implements Scenario {
           .json({ error: 'invalid_token' });
       }
       const token = auth.substring('Bearer '.length);
-      const info = await tokenVerifier.verifyAccessToken(token);
+      let info;
+      try {
+        info = await tokenVerifier.verifyAccessToken(token);
+      } catch (err) {
+        if (!(err instanceof InvalidTokenError)) throw err;
+        return res
+          .status(401)
+          .set(
+            'WWW-Authenticate',
+            `Bearer scope="mcp:basic", resource_metadata="${resourceMetadataUrl()}"`
+          )
+          .json({ error: 'invalid_token' });
+      }
 
       // Phase 1: accept any verified token, then flip PRM to AS₂ for the next
       // call. Phase 2: reject the (now-stale) AS₁ token so the client
@@ -140,11 +158,14 @@ export class AuthorizationServerMigrationScenario implements Scenario {
     );
     await this.server.start(app);
 
-    // Record evaluation closures so getChecks can see them after stop().
-    this._evaluate = () => {
+    // Record evaluation closure so getChecks can compute derived checks purely
+    // after stop() without mutating this.checks.
+    this._evaluate = (): ConformanceCheck[] => {
       const ts = new Date().toISOString();
       const reusedAtAS2 = as2SawAs1ClientId || as2SawAs1ClientIdAtToken;
-      this.checks.push({
+      const specRefs = [SpecReferences.MCP_DCR];
+
+      const reregisterCheck: ConformanceCheck = {
         id: 'sep-2352-reregister-on-as-change',
         name: 'Client re-registers with the new authorization server',
         description: as2SawRegister
@@ -152,52 +173,104 @@ export class AuthorizationServerMigrationScenario implements Scenario {
           : 'Client MUST re-register with the new authorization server when PRM authorization_servers changes (SEP-2352); no registration request was observed at the new AS',
         status: as2SawRegister ? 'SUCCESS' : 'FAILURE',
         timestamp: ts,
-        specReferences: [SpecReferences.MCP_DCR]
-      });
-      this.checks.push({
-        id: 'sep-2352-no-reuse-on-as-change',
-        name: 'Client does not reuse the previous AS client credentials',
-        description: reusedAtAS2
-          ? 'Client MUST NOT reuse client credentials from a different authorization server (SEP-2352); the previous AS client_id was observed at the new AS'
-          : 'Client did not present the previous AS client_id at the new authorization server',
-        status: reusedAtAS2 ? 'FAILURE' : 'SUCCESS',
-        timestamp: ts,
-        specReferences: [SpecReferences.MCP_DCR],
-        details: {
-          previousClientId: AS1_CLIENT_ID,
-          seenAtAuthorize: as2SawAs1ClientId,
-          seenAtToken: as2SawAs1ClientIdAtToken
-        }
-      });
-      // The "no cross-AS credential reuse" general MUST NOT is the same wire
-      // observation as no-reuse-on-as-change in this scenario; emit it as a
-      // distinct id so the yaml traceability is 1:1.
-      this.checks.push({
-        id: 'sep-2352-no-cross-as-credential-reuse',
-        name: 'Client does not assume credentials are portable across authorization servers',
-        description: reusedAtAS2
-          ? 'Client MUST NOT assume that credentials valid for one authorization server will be accepted by another (SEP-2352)'
-          : 'Client treated credentials as bound to the issuing authorization server',
-        status: reusedAtAS2 ? 'FAILURE' : 'SUCCESS',
-        timestamp: ts,
-        specReferences: [SpecReferences.MCP_DCR]
-      });
+        specReferences: specRefs
+      };
+
+      const noReuseObservations = {
+        previousClientId: AS1_CLIENT_ID,
+        as2AuthOrTokenContacted,
+        seenAtAuthorize: as2SawAs1ClientId,
+        seenAtToken: as2SawAs1ClientIdAtToken
+      };
+
+      let noReuseCheck: ConformanceCheck;
+      let noCrossAsCheck: ConformanceCheck;
+
+      if (!as2AuthOrTokenContacted) {
+        const reason =
+          'the new authorization server never received an authorization or token request, so credential/token reuse could not be tested';
+        noReuseCheck = untestableCheck(
+          'sep-2352-no-reuse-on-as-change',
+          'Client does not reuse the previous AS client credentials',
+          'Client MUST NOT reuse client credentials from a different authorization server (SEP-2352)',
+          reason,
+          specRefs
+        );
+        noReuseCheck.details = {
+          ...noReuseCheck.details,
+          ...noReuseObservations,
+          propertyReached: false,
+          stopReason: 'as2-no-credential-request'
+        };
+
+        // The "no cross-AS credential reuse" general MUST NOT is the same wire
+        // observation as no-reuse-on-as-change in this scenario; emit it as a
+        // distinct id so the yaml traceability is 1:1.
+        noCrossAsCheck = untestableCheck(
+          'sep-2352-no-cross-as-credential-reuse',
+          'Client does not assume credentials are portable across authorization servers',
+          'Client MUST NOT assume that credentials valid for one authorization server will be accepted by another (SEP-2352)',
+          reason,
+          specRefs
+        );
+        noCrossAsCheck.details = {
+          ...noCrossAsCheck.details,
+          as2AuthOrTokenContacted: false,
+          propertyReached: false,
+          stopReason: 'as2-no-credential-request'
+        };
+      } else {
+        noReuseCheck = {
+          id: 'sep-2352-no-reuse-on-as-change',
+          name: 'Client does not reuse the previous AS client credentials',
+          description: reusedAtAS2
+            ? 'Client MUST NOT reuse client credentials from a different authorization server (SEP-2352); the previous AS client_id was observed at the new AS'
+            : 'Client did not present the previous AS client_id at the new authorization server',
+          status: reusedAtAS2 ? 'FAILURE' : 'SUCCESS',
+          timestamp: ts,
+          specReferences: specRefs,
+          details: {
+            ...noReuseObservations,
+            propertyReached: true
+          }
+        };
+
+        noCrossAsCheck = {
+          id: 'sep-2352-no-cross-as-credential-reuse',
+          name: 'Client does not assume credentials are portable across authorization servers',
+          description: reusedAtAS2
+            ? 'Client MUST NOT assume that credentials valid for one authorization server will be accepted by another (SEP-2352)'
+            : 'Client treated credentials as bound to the issuing authorization server',
+          status: reusedAtAS2 ? 'FAILURE' : 'SUCCESS',
+          timestamp: ts,
+          specReferences: specRefs,
+          details: {
+            as2AuthOrTokenContacted: true,
+            propertyReached: true
+          }
+        };
+      }
+
+      return [reregisterCheck, noReuseCheck, noCrossAsCheck];
     };
 
     return { serverUrl: `${this.server.getUrl()}/mcp` };
   }
 
-  private _evaluate: () => void = () => {};
+  private _evaluate: () => ConformanceCheck[] = () => [];
 
   private basicAuthClientId(h?: string): string | undefined {
-    if (!h?.startsWith('Basic ')) return undefined;
+    if (!h?.toLowerCase().startsWith('basic ')) return undefined;
+    const token = h.slice(6).trim();
+    if (!token) return undefined;
+    const decoded = Buffer.from(token, 'base64').toString('utf8');
+    const colon = decoded.indexOf(':');
+    if (colon === -1) return undefined;
+    const id = decoded.slice(0, colon);
     try {
-      const [id] = Buffer.from(h.slice(6), 'base64')
-        .toString('utf8')
-        .split(':');
-      return id;
+      return decodeURIComponent(id.replace(/\+/g, ' '));
     } catch {
-      return undefined;
+      return id;
     }
   }
 
@@ -208,7 +281,6 @@ export class AuthorizationServerMigrationScenario implements Scenario {
   }
 
   getChecks(): ConformanceCheck[] {
-    this._evaluate();
-    return this.checks;
+    return [...this.checks, ...this._evaluate()];
   }
 }
