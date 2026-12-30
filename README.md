@@ -92,6 +92,25 @@ npx @modelcontextprotocol/conformance server --url <url> [--scenario <scenario>]
 - `--expected-failures <path>` - Path to YAML baseline file of known failures (see [Expected Failures](#expected-failures))
 - `--verbose` - Show verbose output
 
+#### Servers that require authorization
+
+`server-token-validation` checks that a server which requires authorization validates the access tokens it is sent. It sends a valid token and then four that must be turned away with HTTP 401: issued for a different resource, no `aud` claim, expired, and signed by a key the authorization server does not publish.
+
+The scenario runs its own mock authorization server and the server under test has to trust it as its issuer. It serves authorization server metadata, a JWKS at `/jwks` and RFC 7662 introspection at `/introspect`, so the server can validate tokens either way. Pick a loopback issuer such as `http://localhost:8091` and configure the server with it, then:
+
+- If the server fetches metadata and keys on first use, list the issuer in `authorization_servers` in its Protected Resource Metadata and run the scenario. It reads the metadata and starts the mock authorization server on that port.
+- If the server needs its authorization server at startup, set `MCP_CONFORMANCE_AUTH_SERVER_URL` to the issuer and start the runner before the server. The mock authorization server comes up first and the scenario waits up to 15 seconds for the server to accept connections.
+
+```bash
+export MCP_CONFORMANCE_AUTH_SERVER_URL=http://localhost:8091
+npx @modelcontextprotocol/conformance server --url http://localhost:3001/mcp --scenario server-token-validation &
+my-server --port 3001 # a server can read the same variable for its issuer
+```
+
+Tokens are minted from what the server publishes about itself: `aud` is the `resource` in its Protected Resource Metadata when that covers `--url` (otherwise `--url`), and `scope` comes from its `WWW-Authenticate` challenge, then `scopes_supported`. They are sent on the first request the server refuses without a token: `initialize` (or `server/discover`), then `tools/list`, then `tools/call` for the `test_simple_text` fixture tool if the server lists it. The mock authorization server signs with the same test key on every run, so a server that cached the JWKS on one run still verifies tokens on the next.
+
+Authorization is optional. A server that answers without a token and publishes no Protected Resource Metadata gets every check reported as SKIPPED. The scenario is in the `pending` suite because the everything-server has no authorization; [`examples/servers/typescript/auth-token-validation-server.ts`](examples/servers/typescript/auth-token-validation-server.ts) is a server that passes it.
+
 ## Test Results
 
 **Client Testing** - Results are saved to `results/<scenario>-<timestamp>/`:

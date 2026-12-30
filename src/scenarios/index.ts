@@ -109,7 +109,7 @@ import {
   HttpHeaderValidationScenario,
   HttpCustomHeaderServerValidationScenario
 } from './server/http-standard-headers';
-import { TokenAudienceValidationScenario } from './server/auth/token-audience-validation';
+import { TokenValidationScenario } from './server/auth/token-validation';
 
 import {
   authScenariosList,
@@ -169,11 +169,11 @@ const pendingClientScenariosList: ClientScenario[] = [
   new SkillsEnumerationScenario(),
   new SkillsManifestScenario(),
 
-  // Server-side OAuth token audience validation (issue #78). Pending because
-  // the everything-server runs without authentication enabled; targeted runs
-  // point at an auth-enabled server configured to trust the mock AS via
-  // `npm start -- server --scenario auth/token-audience-validation --url <server>`.
-  new TokenAudienceValidationScenario()
+  // Server-side access token validation (issue #78). Pending because the
+  // everything-server runs without authorization, so every check is skipped
+  // against it. Point a targeted run at a server that requires authorization:
+  // `npm start -- server --scenario server-token-validation --url <server>`.
+  new TokenValidationScenario()
 ];
 
 // All client scenarios
@@ -240,7 +240,7 @@ const allClientScenariosList: ClientScenario[] = [
 
   // Security scenarios
   new DNSRebindingProtectionScenario(),
-  new TokenAudienceValidationScenario(),
+  new TokenValidationScenario(),
 
   // Caching scenarios (SEP-2549)
   new CachingScenario(),
