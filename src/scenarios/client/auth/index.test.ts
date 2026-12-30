@@ -573,4 +573,262 @@ describe('Reason-bound negative checks (#467)', () => {
     expect(check?.details?.stopReason).toBe('prm-not-requested');
     expect(check?.errorMessage).toMatch(/^Not testable: /);
   });
+
+  test('auth/authorization-server-migration: an inert client does not pass non-reuse checks by never contacting AS2', async () => {
+    const runner = new InlineClientRunner(inertClient);
+    const checks = await runClientAgainstScenario(
+      runner,
+      'auth/authorization-server-migration',
+      {
+        specVersion: '2026-07-28',
+        exactFailures: true,
+        allowClientError: true,
+        expectedFailureSlugs: [
+          'sep-2352-reregister-on-as-change',
+          'sep-2352-no-reuse-on-as-change',
+          'sep-2352-no-cross-as-credential-reuse'
+        ]
+      }
+    );
+
+    for (const id of [
+      'sep-2352-no-reuse-on-as-change',
+      'sep-2352-no-cross-as-credential-reuse'
+    ]) {
+      const check = checks.find((c) => c.id === id);
+      expect(check?.status).toBe('FAILURE');
+      expect(check?.details?.untestable).toBe(true);
+      expect(check?.details?.propertyReached).toBe(false);
+      expect(check?.details?.as2AuthOrTokenContacted).toBe(false);
+      expect(check?.details?.stopReason).toBe('as2-no-credential-request');
+      expect(check?.errorMessage).toMatch(/^Not testable: /);
+    }
+  });
+
+  test('auth/authorization-server-migration: a client that only calls AS2 /register does not pass non-reuse checks', async () => {
+    const registerOnlyClient = async (serverUrl: string): Promise<void> => {
+      const r401 = await fetch(serverUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      });
+      const wwwAuth = r401.headers.get('www-authenticate') ?? '';
+      const prmMatch = wwwAuth.match(/resource_metadata="([^"]+)"/);
+      if (!prmMatch) throw new Error('missing PRM');
+
+      // Flip migrated=true using an AS1-style token, then discover AS2.
+      await fetch(serverUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token-as1-dummy'
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+      });
+
+      const prm = (await (await fetch(prmMatch[1])).json()) as {
+        authorization_servers: string[];
+      };
+      const as2Url = prm.authorization_servers[0];
+      const as2Meta = (await (
+        await fetch(`${as2Url}/.well-known/oauth-authorization-server`)
+      ).json()) as { registration_endpoint: string };
+
+      await fetch(as2Meta.registration_endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_name: 'register-only-client',
+          redirect_uris: ['http://localhost:3000/callback'],
+          application_type: 'native'
+        })
+      });
+      throw new Error(
+        'aborted after AS2 /register before /authorize or /token'
+      );
+    };
+
+    const runner = new InlineClientRunner(registerOnlyClient);
+    const checks = await runClientAgainstScenario(
+      runner,
+      'auth/authorization-server-migration',
+      {
+        specVersion: '2026-07-28',
+        exactFailures: true,
+        allowClientError: true,
+        expectedSuccessSlugs: ['sep-2352-reregister-on-as-change'],
+        expectedFailureSlugs: [
+          'sep-2352-no-reuse-on-as-change',
+          'sep-2352-no-cross-as-credential-reuse'
+        ]
+      }
+    );
+
+    for (const id of [
+      'sep-2352-no-reuse-on-as-change',
+      'sep-2352-no-cross-as-credential-reuse'
+    ]) {
+      const check = checks.find((c) => c.id === id);
+      expect(check?.status).toBe('FAILURE');
+      expect(check?.details?.untestable).toBe(true);
+      expect(check?.details?.propertyReached).toBe(false);
+      expect(check?.details?.as2AuthOrTokenContacted).toBe(false);
+      expect(check?.details?.stopReason).toBe('as2-no-credential-request');
+      expect(check?.errorMessage).toMatch(/^Not testable: /);
+    }
+  });
+
+  test('auth/scope-retry-limit: a client that authorizes once without reaching a 403 does not pass', async () => {
+    const authOnlyClient = async (serverUrl: string): Promise<void> => {
+      const res = await fetch(serverUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      });
+      const wwwAuth = res.headers.get('www-authenticate') ?? '';
+      const prmMatch = wwwAuth.match(/resource_metadata="([^"]+)"/);
+      if (!prmMatch) throw new Error('missing PRM');
+      const prm = (await (await fetch(prmMatch[1])).json()) as {
+        authorization_servers: string[];
+      };
+      const asUrl = prm.authorization_servers[0];
+      const asMeta = (await (
+        await fetch(`${asUrl}/.well-known/oauth-authorization-server`)
+      ).json()) as { authorization_endpoint: string };
+      const authUrl = new URL(asMeta.authorization_endpoint);
+      authUrl.searchParams.set('response_type', 'code');
+      authUrl.searchParams.set('client_id', 'test-client');
+      authUrl.searchParams.set(
+        'redirect_uri',
+        'http://localhost:3000/callback'
+      );
+      authUrl.searchParams.set(
+        'code_challenge',
+        'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
+      );
+      authUrl.searchParams.set('code_challenge_method', 'S256');
+      await fetch(authUrl.toString(), { redirect: 'manual' });
+      throw new Error('aborted before sending bearer token to MCP server');
+    };
+
+    const runner = new InlineClientRunner(authOnlyClient);
+    const checks = await runClientAgainstScenario(
+      runner,
+      'auth/scope-retry-limit',
+      {
+        specVersion: '2026-07-28',
+        exactFailures: true,
+        allowClientError: true,
+        expectedFailureSlugs: ['scope-retry-limit']
+      }
+    );
+
+    const check = checks.find((c) => c.id === 'scope-retry-limit');
+    expect(check?.status).toBe('FAILURE');
+    expect(check?.details?.untestable).toBe(true);
+    expect(check?.details?.propertyReached).toBe(false);
+    expect(check?.details?.stopReason).toBe('no-403-insufficient-scope-issued');
+    expect(check?.errorMessage).toMatch(/^Not testable: /);
+  });
+
+  test('auth/authorization-server-migration: invalid bearer token returns 401 and empty body.client_id does not mask Basic auth reuse', async () => {
+    const basicReuseClient = async (serverUrl: string): Promise<void> => {
+      const badRes = await fetch(serverUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer totally-invalid-token'
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      });
+      expect(badRes.status).toBe(401);
+
+      const wwwAuth = badRes.headers.get('www-authenticate') ?? '';
+      const prmMatch = wwwAuth.match(/resource_metadata="([^"]+)"/);
+      if (!prmMatch) throw new Error('missing PRM');
+
+      // Flip migrated=true with an accepted AS1-style token, then query AS2.
+      await fetch(serverUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token-as1-dummy'
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+      });
+
+      const prm = (await (await fetch(prmMatch[1])).json()) as {
+        authorization_servers: string[];
+      };
+      const as2Meta = (await (
+        await fetch(
+          `${prm.authorization_servers[0]}/.well-known/oauth-authorization-server`
+        )
+      ).json()) as { token_endpoint: string };
+
+      const encodedId = 'as1%2Dclient%2Did-LEAKED-IF-SEEN-AT-AS2';
+      const b64 = Buffer.from(
+        `${encodedId}:as1-client-secret`,
+        'utf8'
+      ).toString('base64');
+      await fetch(as2Meta.token_endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Authorization: `basic  ${b64} `
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: 'dummy-code',
+          client_id: '',
+          redirect_uri: 'http://localhost:3000/callback'
+        })
+      });
+      throw new Error('done');
+    };
+
+    const runner = new InlineClientRunner(basicReuseClient);
+    const checks = await runClientAgainstScenario(
+      runner,
+      'auth/authorization-server-migration',
+      {
+        specVersion: '2026-07-28',
+        allowClientError: true,
+        expectedFailureSlugs: [
+          'invalid-bearer-token',
+          'sep-2352-reregister-on-as-change',
+          'sep-2352-no-reuse-on-as-change',
+          'sep-2352-no-cross-as-credential-reuse'
+        ]
+      }
+    );
+
+    const noReuse = checks.find(
+      (c) => c.id === 'sep-2352-no-reuse-on-as-change'
+    );
+    expect(noReuse?.details?.seenAtToken).toBe(true);
+    expect(noReuse?.details?.untestable).toBeUndefined();
+  });
+
+  test('auth/scope-step-up: invalid bearer token returns 401 instead of crashing middleware', async () => {
+    const badTokenClient = async (serverUrl: string): Promise<void> => {
+      const res = await fetch(serverUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer totally-invalid-token'
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      });
+      expect(res.status).toBe(401);
+      throw new Error('done');
+    };
+
+    const runner = new InlineClientRunner(badTokenClient);
+    await runClientAgainstScenario(runner, 'auth/scope-step-up', {
+      specVersion: '2025-11-25',
+      allowClientError: true,
+      expectedFailureSlugs: ['invalid-bearer-token']
+    });
+  });
 });
