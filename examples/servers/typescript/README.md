@@ -171,6 +171,28 @@ If you're implementing MCP in another language/SDK:
 
 **Goal**: All SDK example servers provide the same interface, enabling a single test suite to verify conformance across all implementations.
 
+## Authorization
+
+### auth-token-validation-server.ts
+
+A small server that requires authorization, for the `server-token-validation` scenario. It trusts the conformance suite's mock authorization server (`http://localhost:8091` unless `MCP_CONFORMANCE_AUTH_SERVER_URL` says otherwise) and verifies each bearer token against that issuer's JWKS, checking the issuer, expiry and audience.
+
+```bash
+npx tsx auth-token-validation-server.ts
+
+npx @modelcontextprotocol/conformance server \
+  --url http://localhost:3001/mcp \
+  --scenario server-token-validation
+```
+
+`TOKEN_VALIDATION_BREAK` leaves one check out so the scenario has something to catch. Each value is a **negative test case** and is expected to **FAIL** the checks listed:
+
+| `TOKEN_VALIDATION_BREAK` | Fails                                                                        |
+| ------------------------ | ---------------------------------------------------------------------------- |
+| `skip-audience`          | `server-token-audience-validation`, `server-token-missing-audience-rejected` |
+| `skip-expiry`            | `server-token-expired-rejected`                                              |
+| `skip-signature`         | `server-token-invalid-signature-rejected`                                    |
+
 ## Negative Test Cases
 
 ### no-dns-rebinding-protection.ts

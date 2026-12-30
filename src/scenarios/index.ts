@@ -109,6 +109,7 @@ import {
   HttpHeaderValidationScenario,
   HttpCustomHeaderServerValidationScenario
 } from './server/http-standard-headers';
+import { TokenValidationScenario } from './server/auth/token-validation';
 
 import {
   authScenariosList,
@@ -166,7 +167,13 @@ const pendingClientScenariosList: ClientScenario[] = [
   // `npm start -- server --scenario sep-2640-skills-* --url <fixture>`.
   new SkillsDirectoryReadScenario(),
   new SkillsEnumerationScenario(),
-  new SkillsManifestScenario()
+  new SkillsManifestScenario(),
+
+  // Server-side access token validation (issue #78). Pending because the
+  // everything-server runs without authorization, so every check is skipped
+  // against it. Point a targeted run at a server that requires authorization:
+  // `npm start -- server --scenario server-token-validation --url <server>`.
+  new TokenValidationScenario()
 ];
 
 // All client scenarios
@@ -233,6 +240,7 @@ const allClientScenariosList: ClientScenario[] = [
 
   // Security scenarios
   new DNSRebindingProtectionScenario(),
+  new TokenValidationScenario(),
 
   // Caching scenarios (SEP-2549)
   new CachingScenario(),
