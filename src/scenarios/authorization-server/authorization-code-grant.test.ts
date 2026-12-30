@@ -78,6 +78,22 @@ function mockTokenResponse(body: Record<string, unknown>) {
   } as any);
 }
 
+function detailsWithAuthMethods(methods: string[]) {
+  return {
+    'authorization-server-metadata-endpoint': {
+      body: { ...METADATA, token_endpoint_auth_methods_supported: methods }
+    }
+  };
+}
+
+function tokenRequestOf(callIndex = 0) {
+  const opts = mockedRequest.mock.calls[callIndex][1] as any;
+  return {
+    body: new URLSearchParams(opts.body as string),
+    headers: opts.headers as Record<string, string>
+  };
+}
+
 describe('AuthorizationCodeGrantScenario', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -425,5 +441,121 @@ describe('AuthorizationCodeGrantScenario', () => {
     const check = checks[0];
 
     expect(check.status).toBe('SKIPPED');
+  });
+
+  it('uses client_secret_basic instead of none when a client secret is set and both are supported', async () => {
+    const scenario = new AuthorizationCodeGrantScenario();
+
+    mockCallbackServer(
+      scenario,
+      (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
+    );
+
+    mockTokenResponse({
+      access_token: 'access-token',
+      token_type: 'Bearer'
+    });
+
+    const checks = await scenario.run(
+      OPTIONS,
+      detailsWithAuthMethods(['none', 'client_secret_basic'])
+    );
+
+    expect(checks).toHaveLength(1);
+    expect(checks[0].status).toBe('SUCCESS');
+
+    const { body, headers } = tokenRequestOf();
+    expect(headers.authorization).toBe(
+      `Basic ${Buffer.from(`${OPTIONS.clientId}:${OPTIONS.clientSecret}`).toString('base64')}`
+    );
+    expect(body.has('client_secret')).toBe(false);
+    expect(body.has('client_id')).toBe(false);
+  });
+
+  it('falls back to client_secret_basic when a client secret is set but only none is supported', async () => {
+    const scenario = new AuthorizationCodeGrantScenario();
+
+    mockCallbackServer(
+      scenario,
+      (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
+    );
+
+    mockTokenResponse({
+      access_token: 'access-token',
+      token_type: 'Bearer'
+    });
+
+    const checks = await scenario.run(
+      OPTIONS,
+      detailsWithAuthMethods(['none'])
+    );
+
+    expect(checks).toHaveLength(1);
+    expect(checks[0].status).toBe('SUCCESS');
+
+    const { body, headers } = tokenRequestOf();
+    expect(headers.authorization).toBe(
+      `Basic ${Buffer.from(`${OPTIONS.clientId}:${OPTIONS.clientSecret}`).toString('base64')}`
+    );
+    expect(body.has('client_secret')).toBe(false);
+    expect(body.has('client_id')).toBe(false);
+  });
+
+  it('names the client authentication method when the token endpoint rejects the request', async () => {
+    const scenario = new AuthorizationCodeGrantScenario();
+
+    mockCallbackServer(
+      scenario,
+      (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
+    );
+
+    // An AS enforcing a registered client_secret_post rejects our Basic auth.
+    mockedRequest.mockResolvedValue({
+      statusCode: 401,
+      headers: { 'content-type': 'application/json' },
+      body: { json: async () => ({ error: 'invalid_client' }) }
+    } as any);
+
+    const checks = await scenario.run(
+      OPTIONS,
+      detailsWithAuthMethods(['client_secret_basic', 'client_secret_post'])
+    );
+
+    expect(checks).toHaveLength(1);
+    expect(checks[0].status).toBe('FAILURE');
+    expect(checks[0].errorMessage).toContain(
+      'client authentication=client_secret_basic'
+    );
+    expect(checks[0].details).toEqual({
+      statusCode: 401,
+      error: 'invalid_client',
+      clientAuthMethod: 'client_secret_basic'
+    });
+  });
+
+  it('uses none (public client) when no client secret is set', async () => {
+    const scenario = new AuthorizationCodeGrantScenario();
+
+    mockCallbackServer(
+      scenario,
+      (state) => `http://127.0.0.1:3000/callback?code=abc&state=${state}`
+    );
+
+    mockTokenResponse({
+      access_token: 'access-token',
+      token_type: 'Bearer'
+    });
+
+    const checks = await scenario.run(
+      { ...OPTIONS, clientSecret: undefined },
+      detailsWithAuthMethods(['client_secret_post', 'client_secret_basic'])
+    );
+
+    expect(checks[0].status).toBe('SUCCESS');
+
+    const { body, headers } = tokenRequestOf();
+    expect(body.get('client_id')).toBe(OPTIONS.clientId);
+    expect(body.has('client_secret')).toBe(false);
+    expect(headers.authorization).toBeUndefined();
   });
 });
