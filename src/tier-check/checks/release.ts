@@ -4,13 +4,14 @@ import { ReleaseResult } from '../types';
 export async function checkStableRelease(
   octokit: Octokit,
   owner: string,
-  repo: string
+  repo: string,
+  tagPrefix?: string
 ): Promise<ReleaseResult> {
   try {
     const { data: releases } = await octokit.repos.listReleases({
       owner,
       repo,
-      per_page: 20
+      per_page: tagPrefix ? 100 : 20
     });
 
     if (releases.length === 0) {
@@ -22,8 +23,10 @@ export async function checkStableRelease(
       };
     }
 
-    // Find latest non-draft release
-    const latest = releases.find((r) => !r.draft);
+    // Find latest non-draft release matching the package prefix, if any
+    const latest = releases.find(
+      (r) => !r.draft && (!tagPrefix || r.tag_name.startsWith(tagPrefix))
+    );
     if (!latest) {
       return {
         status: 'fail',
