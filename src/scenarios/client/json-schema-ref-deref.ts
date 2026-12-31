@@ -21,14 +21,19 @@ import { ScenarioUrls, protocolVersionFor } from '../../types';
  * values that resolve to a network URI (anything that is not a same-document
  * JSON Pointer such as `#/$defs/Foo` or an internal `$anchor`).
  *
- * This scenario advertises a tool whose inputSchema contains both a
- * same-document `$ref` and a `$ref` to a canary URL hosted by the scenario
- * itself. If the client fetches the canary URL at any point before the
- * scenario stops, the check fails.
+ * This scenario advertises a tool whose inputSchema contains a same-document
+ * `$ref`, a `$ref` to a canary URL hosted by the scenario itself, and a
+ * relative `$ref` under an `http:` `$id` that resolves to a second canary URL
+ * (so a client that only rejects literal `http(s):` refs is still caught). If
+ * the client fetches anything under `/canary` before the scenario stops, the
+ * check fails.
  */
 
 const TOOL_NAME = 'lookup_user';
-const CANARY_PATH = '/canary/profile-schema.json';
+const CANARY_PREFIX = '/canary';
+const CANARY_PATH = `${CANARY_PREFIX}/profile-schema.json`;
+const RELATIVE_CANARY_BASE_PATH = `${CANARY_PREFIX}/base.json`;
+const RELATIVE_CANARY_REF = 'relative-profile-schema.json';
 const CHECK_ID = 'sep-2106-no-network-ref-deref';
 
 const SPEC_REFERENCES = [
@@ -38,7 +43,7 @@ const SPEC_REFERENCES = [
   }
 ];
 
-function createMcpServer(canaryUrl: string, onToolsListed: () => void): Server {
+function createMcpServer(baseUrl: string, onToolsListed: () => void): Server {
   const server = new Server(
     { name: 'json-schema-ref-deref-server', version: '1.0.0' },
     { capabilities: { tools: {} } }
@@ -65,7 +70,16 @@ function createMcpServer(canaryUrl: string, onToolsListed: () => void): Server {
               id: { $ref: '#/$defs/userId' },
               // Network $ref: the canary. Implementations MUST NOT fetch this
               // automatically while processing the schema.
-              profile: { $ref: canaryUrl }
+              profile: { $ref: `${baseUrl}${CANARY_PATH}` },
+              // Relative $ref under an http $id: also a network URI, resolving
+              // to /canary/relative-profile-schema.json.
+              embeddedProfile: {
+                $id: `${baseUrl}${RELATIVE_CANARY_BASE_PATH}`,
+                type: 'object',
+                properties: {
+                  details: { $ref: RELATIVE_CANARY_REF }
+                }
+              }
             },
             required: ['id']
           }
@@ -82,11 +96,15 @@ export class JsonSchemaRefDerefScenario implements Scenario {
   readonly source = { introducedIn: '2026-07-28' } as const;
   description = `Tests that a client does not automatically dereference a network-URI \`$ref\` in a tool's inputSchema (SEP-2106).
 
-The scenario advertises a tool whose inputSchema contains a \`$ref\` pointing at a canary URL. The client should list tools (and may otherwise process the schema), but must not fetch the canary URL. Same-document refs (\`#/$defs/...\`) remain safe to resolve.`;
+The scenario advertises a tool whose inputSchema contains a \`$ref\` pointing at a canary URL, plus a relative \`$ref\` inside a subschema whose \`$id\` is an \`http:\` URI (so it also resolves to a canary URL). The client should list tools (and may otherwise process the schema), but must not fetch either canary URL. Same-document refs (\`#/$defs/...\`) remain safe to resolve.`;
 
   private app: express.Application | null = null;
   private httpServer: ReturnType<express.Application['listen']> | null = null;
-  private canaryRequests: Array<{ method: string; userAgent?: string }> = [];
+  private canaryRequests: Array<{
+    method: string;
+    path: string;
+    userAgent?: string;
+  }> = [];
   private toolsListed = false;
 
   async start(ctx: ScenarioContext): Promise<ScenarioUrls> {
@@ -97,12 +115,13 @@ The scenario advertises a tool whose inputSchema contains a \`$ref\` pointing at
     const app = express();
     app.use(express.json());
 
-    // Canary endpoint: any request here means the client dereferenced the
-    // network $ref. Return a valid schema so a dereferencing client gets a
-    // realistic response rather than an error it might silently swallow.
-    app.all(CANARY_PATH, (req: Request, res: Response) => {
+    // Canary endpoints: any request under /canary means the client
+    // dereferenced a network $ref. Return a valid schema so a dereferencing client gets a realistic response rather than
+    // an error it might silently swallow.
+    app.use(CANARY_PREFIX, (req: Request, res: Response) => {
       this.canaryRequests.push({
         method: req.method,
+        path: `${req.baseUrl}${req.path}`,
         userAgent: req.headers['user-agent']
       });
       res.json({
@@ -153,7 +172,7 @@ The scenario advertises a tool whose inputSchema contains a \`$ref\` pointing at
       }
       try {
         // Stateless: fresh server and transport per request
-        const server = createMcpServer(this.canaryUrl(), () => {
+        const server = createMcpServer(this.baseUrl(), () => {
           this.toolsListed = true;
         });
         const transport = new StreamableHTTPServerTransport({
@@ -188,10 +207,6 @@ The scenario advertises a tool whose inputSchema contains a \`$ref\` pointing at
     return `http://localhost:${address.port}`;
   }
 
-  private canaryUrl(): string {
-    return `${this.baseUrl()}${CANARY_PATH}`;
-  }
-
   async stop() {
     if (this.httpServer) {
       await new Promise((resolve) => this.httpServer!.close(resolve));
@@ -223,6 +238,7 @@ The scenario advertises a tool whose inputSchema contains a \`$ref\` pointing at
       ];
     }
 
+    const fetchedPaths = [...new Set(this.canaryRequests.map((r) => r.path))];
     return [
       {
         id: CHECK_ID,
@@ -233,7 +249,7 @@ The scenario advertises a tool whose inputSchema contains a \`$ref\` pointing at
         status: fetched ? 'FAILURE' : 'SUCCESS',
         timestamp,
         errorMessage: fetched
-          ? `Canary URL ${CANARY_PATH} was fetched ${this.canaryRequests.length} time(s)`
+          ? `Canary URL(s) ${fetchedPaths.join(', ')} fetched ${this.canaryRequests.length} time(s)`
           : undefined,
         specReferences: SPEC_REFERENCES,
         details: {

@@ -21,22 +21,50 @@ const STATELESS = '2026-07-28' as const;
  * produce a FAILURE for sep-2106-no-network-ref-deref.
  */
 
-/** Recursively collect string `$ref` values that look like network URIs. */
-function collectNetworkRefs(node: unknown, out: string[] = []): string[] {
+interface NetworkRef {
+  /** The `$ref` string as written in the schema. */
+  ref: string;
+  /** Absolute http(s) URL it resolves to. */
+  url: string;
+}
+
+function resolveUrl(ref: string, base?: string): URL | undefined {
+  try {
+    return new URL(ref, base);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Recursively collect `$ref` values that resolve to network URIs, resolving
+ * relative refs against the nearest enclosing `$id` (JSON Schema 2020-12
+ * Section 8.2.1). Same-document `#...` refs are skipped.
+ */
+function collectNetworkRefs(
+  node: unknown,
+  baseUri?: string,
+  out: NetworkRef[] = []
+): NetworkRef[] {
   if (Array.isArray(node)) {
-    for (const item of node) collectNetworkRefs(item, out);
+    for (const item of node) collectNetworkRefs(item, baseUri, out);
     return out;
   }
   if (node && typeof node === 'object') {
-    for (const [key, value] of Object.entries(node)) {
-      if (
-        key === '$ref' &&
-        typeof value === 'string' &&
-        /^https?:/.test(value)
-      ) {
-        out.push(value);
+    const record = node as Record<string, unknown>;
+    const base =
+      typeof record.$id === 'string'
+        ? (resolveUrl(record.$id, baseUri)?.href ?? baseUri)
+        : baseUri;
+    for (const [key, value] of Object.entries(record)) {
+      if (key === '$ref' && typeof value === 'string') {
+        if (value.startsWith('#')) continue;
+        const url = resolveUrl(value, base);
+        if (url?.protocol === 'http:' || url?.protocol === 'https:') {
+          out.push({ ref: value, url: url.href });
+        }
       } else {
-        collectNetworkRefs(value, out);
+        collectNetworkRefs(value, base, out);
       }
     }
   }
@@ -54,25 +82,38 @@ async function compliantClient(serverUrl: string): Promise<void> {
   await transport.close();
 }
 
-async function dereferencingClient(serverUrl: string): Promise<void> {
-  const client = new Client(
-    { name: 'deref-client', version: '1.0.0' },
-    { capabilities: {} }
-  );
-  const transport = new StreamableHTTPClientTransport(new URL(serverUrl));
-  await client.connect(transport);
-  const result = await client.listTools();
-
-  // Naive schema processing: resolve every $ref, including network URIs.
-  // This is exactly the behavior SEP-2106 forbids.
-  for (const tool of result.tools ?? []) {
-    for (const ref of collectNetworkRefs(tool.inputSchema)) {
-      await fetch(ref);
+/**
+ * Builds a client that lists tools and fetches every network `$ref` that
+ * passes `shouldFetch`. This is exactly the behavior SEP-2106 forbids.
+ */
+function fetchingClient(
+  name: string,
+  shouldFetch: (ref: NetworkRef) => boolean = () => true
+): (serverUrl: string) => Promise<void> {
+  return async (serverUrl) => {
+    const client = new Client({ name, version: '1.0.0' }, { capabilities: {} });
+    const transport = new StreamableHTTPClientTransport(new URL(serverUrl));
+    await client.connect(transport);
+    const result = await client.listTools();
+    for (const tool of result.tools ?? []) {
+      for (const ref of collectNetworkRefs(tool.inputSchema)) {
+        if (shouldFetch(ref)) await fetch(ref.url);
+      }
     }
-  }
-
-  await transport.close();
+    await transport.close();
+  };
 }
+
+const dereferencingClient = fetchingClient('deref-client');
+
+/**
+ * Naive guard: rejects literal http(s) `$ref` strings, but a relative `$ref`
+ * under an http `$id` still reaches the network.
+ */
+const prefixFilteringClient = fetchingClient(
+  'prefix-filter-client',
+  ({ ref }) => !/^https?:/i.test(ref)
+);
 
 /**
  * SEP-2575 stateless client: probe `server/discover` first, then honor the
@@ -132,6 +173,25 @@ describe('json-schema-ref-no-deref (SEP-2106)', () => {
       'json-schema-ref-no-deref',
       { expectedFailureSlugs: ['sep-2106-no-network-ref-deref'] }
     );
+  });
+
+  test('prefix-filtering client fails: relative $ref under http $id is detected', async () => {
+    const scenario = new JsonSchemaRefDerefScenario();
+    const { serverUrl } = await scenario.start(testScenarioContext());
+    try {
+      await prefixFilteringClient(serverUrl);
+      const check = scenario
+        .getChecks()
+        .find((c) => c.id === 'sep-2106-no-network-ref-deref');
+      expect(check?.status).toBe('FAILURE');
+      expect(check?.details?.canaryRequests).toEqual([
+        expect.objectContaining({
+          path: '/canary/relative-profile-schema.json'
+        })
+      ]);
+    } finally {
+      await scenario.stop();
+    }
   });
 
   test('client that never lists tools fails: requirement cannot be evaluated', async () => {
