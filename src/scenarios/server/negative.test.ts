@@ -12,6 +12,7 @@ import {
   sep2106KeywordCheckStatus
 } from './json-schema-2020-12';
 import { DRAFT_SPEC_VERSION } from '../../types';
+import { ServerProtocolVersionHeaderScenario } from './protocol-version-header';
 
 // These fixtures speak one wire each: the stateless ones 2026-07-28, the
 // SDK-based ones the last stateful revision.
@@ -518,5 +519,43 @@ describe('Server scenario negative tests', () => {
       );
       expect(sep2106KeywordCheckStatus(false, STATEFUL)).toBe('SKIPPED');
     });
+  });
+
+  describe('protocol-version-header', () => {
+    let serverProcess: ChildProcess | null = null;
+    const PORT = 3010;
+
+    beforeAll(async () => {
+      serverProcess = await startServer(
+        path.join(
+          process.cwd(),
+          'examples/servers/typescript/no-protocol-version-validation.ts'
+        ),
+        PORT
+      );
+    }, 35000);
+
+    afterAll(async () => {
+      await stopServer(serverProcess);
+    });
+
+    it('emits FAILURE for invalid headers when the server ignores MCP-Protocol-Version', async () => {
+      const scenario = new ServerProtocolVersionHeaderScenario();
+      const checks = await scenario.run(
+        testContext(`http://localhost:${PORT}/mcp`, STATEFUL)
+      );
+
+      expect(
+        checks.find((c) => c.id === 'server-protocol-version-header-control')
+          ?.status
+      ).toBe('SUCCESS');
+      for (const id of [
+        'server-protocol-version-header-malformed',
+        'server-protocol-version-header-unsupported-past',
+        'server-protocol-version-header-unsupported-future'
+      ]) {
+        expect(checks.find((c) => c.id === id)?.status, id).toBe('FAILURE');
+      }
+    }, 10000);
   });
 });

@@ -21,6 +21,7 @@ import { MRTRClientScenario } from './client/mrtr-client';
 
 // Import all new server test scenarios
 import { ServerInitializeScenario } from './server/lifecycle';
+import { ServerProtocolVersionHeaderScenario } from './server/protocol-version-header';
 import { SessionLifecycleScenario } from './server/session-lifecycle';
 import { ServerStatelessScenario } from './server/stateless';
 
@@ -173,6 +174,7 @@ const pendingClientScenariosList: ClientScenario[] = [
 const allClientScenariosList: ClientScenario[] = [
   // Lifecycle scenarios
   new ServerInitializeScenario(),
+  new ServerProtocolVersionHeaderScenario(),
   new SessionLifecycleScenario(),
   new ServerStatelessScenario(),
 

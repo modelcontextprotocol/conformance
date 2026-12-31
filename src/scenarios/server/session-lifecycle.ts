@@ -91,7 +91,7 @@ function check(
  * arrive within the timeout; the caller falls back to the requested spec
  * version.
  */
-async function negotiatedProtocolVersion(
+export async function negotiatedProtocolVersion(
   initResponse: Response
 ): Promise<string | undefined> {
   const parse = async (): Promise<string | undefined> => {
