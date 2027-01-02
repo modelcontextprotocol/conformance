@@ -80,6 +80,12 @@ const POLL_IDS = [
 
 /** How long to follow the bootstrap cursor waiting for a delivered event. */
 const OCCURRENCE_WAIT_MS = 6000;
+/** Pause after seeing an event so it is strictly older than a 1ms floor. */
+const AGED_FLOOR_SETTLE_MS = 50;
+
+type AgedReplay =
+  | { result: EventsPollResult; staleEventIds: unknown[] }
+  | { untestable: string };
 
 const OCCURRENCE_IDS = [
   'sep-3415-occurrence-event-id',
@@ -307,13 +313,16 @@ export class EventsPollScenario implements ClientScenario {
     // --- maxEvents / hasMore ---------------------------------------------
     checks.push(...(await this.maxEventsChecks(conn, name, args)));
 
-    // --- maxAgeMs and truncated ------------------------------------------
-    checks.push(...(await this.replayChecks(conn, name, args, r1)));
-
-    // --- EventOccurrence shape -------------------------------------------
     // Not graded off r1: `cursor: null` starts from now, so a conformant
     // bootstrap poll is empty. Follow its cursor until something is delivered.
     const delivered = await this.pollForOccurrences(conn, name, args, r1);
+
+    // --- maxAgeMs and truncated ------------------------------------------
+    checks.push(
+      ...(await this.replayChecks(conn, name, args, r1, occurrences(delivered)))
+    );
+
+    // --- EventOccurrence shape -------------------------------------------
     checks.push(...this.occurrenceChecks(delivered, target));
 
     // --- Error contract ---------------------------------------------------
@@ -719,7 +728,8 @@ export class EventsPollScenario implements ClientScenario {
     conn: Connection,
     name: string,
     args: Record<string, unknown>,
-    bootstrap: EventsPollResult
+    bootstrap: EventsPollResult,
+    seen: EventOccurrence[]
   ): Promise<ConformanceCheck[]> {
     const out: ConformanceCheck[] = [];
     const noReplay =
@@ -769,6 +779,15 @@ export class EventsPollScenario implements ClientScenario {
       )
     );
 
+    // Age a real cursor instead of minting one: wait for an event after the
+    // bootstrap cursor, then replay from that cursor with a 1ms floor. The
+    // event is older than the floor, so the floor has advanced past the cursor.
+    const aged = noReplay
+      ? undefined
+      : typeof bootstrap.cursor === 'string'
+        ? await this.agedReplay(conn, name, args, bootstrap.cursor, seen)
+        : undefined;
+
     // truncated is a response field, never an error. A server that rejected
     // the maxAgeMs poll outright already failed above.
     const truncated = r.truncated;
@@ -792,49 +811,53 @@ export class EventsPollScenario implements ClientScenario {
     );
 
     // When truncated is true the response must still carry a servable cursor.
-    out.push(
+    const truncatedResult =
       truncated === true
-        ? isValidCursor(r.cursor) && r.cursor !== null && r.cursor !== undefined
+        ? r
+        : aged && 'result' in aged && aged.result.truncated === true
+          ? aged.result
+          : undefined;
+    out.push(
+      truncatedResult
+        ? isValidCursor(truncatedResult.cursor) &&
+          truncatedResult.cursor !== null &&
+          truncatedResult.cursor !== undefined
           ? eventsCheck(
               'sep-3415-truncated-returns-fresh-cursor',
               'The server resets to a position it can serve from and returns that position as the fresh `cursor` alongside `truncated: true`.',
               'SUCCESS',
-              { details: { cursor: r.cursor } }
+              { details: { cursor: truncatedResult.cursor } }
             )
           : eventsCheck(
               'sep-3415-truncated-returns-fresh-cursor',
               'The server resets to a position it can serve from and returns that position as the fresh `cursor` alongside `truncated: true`.',
               'FAILURE',
               {
-                errorMessage: `\`truncated: true\` was returned with \`cursor\` as ${describeValue(r.cursor)}; the client has no fresh position to persist.`,
-                details: { cursor: r.cursor }
+                errorMessage: `\`truncated: true\` was returned with \`cursor\` as ${describeValue(truncatedResult.cursor)}; the client has no fresh position to persist.`,
+                details: { cursor: truncatedResult.cursor }
               }
             )
         : untestableCheck(
             'sep-3415-truncated-returns-fresh-cursor',
             'sep-3415-truncated-returns-fresh-cursor',
             'The server resets to a position it can serve from and returns that position as the fresh `cursor` alongside `truncated: true`.',
-            'No probe produced `truncated: true`, so the fresh-cursor obligation could not be observed. Driving it requires a stale cursor the harness cannot mint against an opaque cursor space.',
+            'No probe produced `truncated: true`, so the fresh-cursor obligation could not be observed. The harness ages a real cursor by waiting for an event after it; this server produced none in time, or does not set `truncated`.',
             [EVENTS_SPEC_REF],
             'WARNING'
           )
     );
 
-    for (const id of [
-      'sep-3415-max-age-ms-sets-truncated',
-      'sep-3415-replay-ceiling-sets-truncated'
-    ]) {
-      out.push(
-        untestableCheck(
-          id,
-          id,
-          id,
-          "Requires a cursor older than the `maxAgeMs` floor or the server's replay ceiling. Cursors are opaque, so the harness cannot mint a stale one, and a quiet fixture has no history to fall out of.",
-          [EVENTS_SPEC_REF],
-          'WARNING'
-        )
-      );
-    }
+    out.push(this.maxAgeSetsTruncatedCheck(aged));
+    out.push(
+      untestableCheck(
+        'sep-3415-replay-ceiling-sets-truncated',
+        'sep-3415-replay-ceiling-sets-truncated',
+        'sep-3415-replay-ceiling-sets-truncated',
+        "Requires a cursor older than the server's own replay ceiling, which the harness cannot know.",
+        [EVENTS_SPEC_REF],
+        'WARNING'
+      )
+    );
 
     out.push(
       noReplay
@@ -904,6 +927,98 @@ export class EventsPollScenario implements ClientScenario {
    * fixture reports the whole group as untestable rather than passing an empty
    * array through seven shape checks, which would read as green.
    */
+  /**
+   * Replay from `cursor` with a 1ms `maxAgeMs`, given events already seen
+   * after it. Those events are older than the floor, so it has advanced past
+   * the cursor.
+   */
+  private async agedReplay(
+    conn: Connection,
+    name: string,
+    args: Record<string, unknown>,
+    cursor: string,
+    seen: EventOccurrence[]
+  ): Promise<AgedReplay> {
+    if (seen.length === 0) {
+      return {
+        untestable: `No event arrived after the bootstrap cursor within ${OCCURRENCE_WAIT_MS}ms, so the cursor could not be aged past a \`maxAgeMs\` floor.`
+      };
+    }
+    // Control: without `maxAgeMs` the cursor must still be servable, or a
+    // `truncated` below would come from retention rather than the floor.
+    const control = await eventsPoll(conn, { name, arguments: args, cursor });
+    if ('error' in control || control.result.truncated === true) {
+      return {
+        untestable:
+          'A replay from the bootstrap cursor without `maxAgeMs` already failed or reported `truncated`, so a `truncated` from the floor could not be told apart from retention.'
+      };
+    }
+    // Every event seen above is now older than `now − 1ms`.
+    await new Promise((resolve) => setTimeout(resolve, AGED_FLOOR_SETTLE_MS));
+    const replay = await eventsPoll(conn, {
+      name,
+      arguments: args,
+      cursor,
+      maxAgeMs: 1
+    });
+    if ('error' in replay) {
+      return {
+        untestable: `A replay carrying \`maxAgeMs: 1\` was rejected with ${replay.error.code} ${replay.error.message}.`
+      };
+    }
+    const seenIds = new Set(seen.map((e) => e.eventId));
+    const stale = occurrences(replay.result).filter((e) =>
+      seenIds.has(e.eventId)
+    );
+    return {
+      result: replay.result,
+      staleEventIds: stale.map((e) => e.eventId)
+    };
+  }
+
+  private maxAgeSetsTruncatedCheck(
+    aged: AgedReplay | undefined
+  ): ConformanceCheck {
+    const id = 'sep-3415-max-age-ms-sets-truncated';
+    const description =
+      'If the floor advances past the cursor, the server SHOULD set `truncated: true` on the first response.';
+    if (aged === undefined) {
+      return untestableCheck(
+        id,
+        id,
+        description,
+        'The event type does not support replay (`cursor: null`), so `maxAgeMs` is ignored for it.',
+        [EVENTS_SPEC_REF],
+        'WARNING'
+      );
+    }
+    if ('untestable' in aged) {
+      return untestableCheck(
+        id,
+        id,
+        description,
+        aged.untestable,
+        [EVENTS_SPEC_REF],
+        'WARNING'
+      );
+    }
+    if (aged.result.truncated === true) {
+      return eventsCheck(id, description, 'SUCCESS', {
+        details: { maxAgeMs: 1, cursor: aged.result.cursor }
+      });
+    }
+    return eventsCheck(id, description, 'WARNING', {
+      errorMessage:
+        aged.staleEventIds.length > 0
+          ? `A replay with \`maxAgeMs: 1\` from a cursor older than the floor returned ${aged.staleEventIds.length} event(s) older than the floor and no \`truncated: true\`; the server appears to ignore \`maxAgeMs\`.`
+          : 'A replay with `maxAgeMs: 1` from a cursor older than the floor skipped the older events but did not set `truncated: true`.',
+      details: {
+        truncated: aged.result.truncated ?? false,
+        staleEventIds: aged.staleEventIds
+      }
+    });
+  }
+
   /**
    * Poll forward from the bootstrap cursor, waiting `nextPollMs` between
    * attempts (clamped to 250ms-2s), until a batch carries events or

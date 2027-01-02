@@ -342,6 +342,80 @@ describe('events/poll response shape', () => {
   });
 });
 
+describe('events/poll maxAgeMs floor', () => {
+  // One event lands after the bootstrap cursor; every later poll from that
+  // cursor can replay it. `honors` decides what a `maxAgeMs: 1` replay does.
+  function aging(
+    honors: 'truncate' | 'ignore' | 'silent'
+  ): EventsFixtureOptions {
+    const event = occurrence({ eventId: 'evt_aged' });
+    return {
+      ...CONFORMANT,
+      pollFn: (params) => {
+        if (params.cursor === null) return pollResult({ nextPollMs: 250 });
+        if (params.maxAgeMs !== 1) return pollResult({ events: [event] });
+        if (honors === 'ignore') return pollResult({ events: [event] });
+        return pollResult({
+          cursor: 'cursor_fresh',
+          truncated: honors === 'truncate'
+        });
+      }
+    };
+  }
+
+  test('a server that skips past the floor and sets truncated passes both rows', async () => {
+    const checks = await checksFor(poll(), aging('truncate'));
+    expect(checks.get('sep-3415-max-age-ms-sets-truncated')?.status).toBe(
+      'SUCCESS'
+    );
+    expect(checks.get('sep-3415-truncated-returns-fresh-cursor')?.status).toBe(
+      'SUCCESS'
+    );
+  });
+
+  test('a server that ignores maxAgeMs is named, at SHOULD severity', async () => {
+    const checks = await checksFor(poll(), aging('ignore'));
+    const check = checks.get('sep-3415-max-age-ms-sets-truncated');
+    expect(check?.status).toBe('WARNING');
+    expect(check?.errorMessage).toContain('ignore');
+    expect(check?.details?.staleEventIds).toEqual(['evt_aged']);
+  });
+
+  test('skipping the old events without truncated is still a warning', async () => {
+    const checks = await checksFor(poll(), aging('silent'));
+    const check = checks.get('sep-3415-max-age-ms-sets-truncated');
+    expect(check?.status).toBe('WARNING');
+    expect(check?.details?.staleEventIds).toEqual([]);
+  });
+
+  test('a cursor already out of retention is untestable, not a pass', async () => {
+    const opts = aging('ignore');
+    const checks = await checksFor(poll(), {
+      ...opts,
+      pollFn: (params) =>
+        params.cursor === null
+          ? pollResult({ nextPollMs: 250 })
+          : params.maxAgeMs === undefined && params.maxEvents === undefined
+            ? pollResult({
+                cursor: 'cursor_fresh',
+                truncated: true,
+                events: [occurrence({ eventId: 'evt_aged' })]
+              })
+            : opts.pollFn!(params)
+    });
+    const check = checks.get('sep-3415-max-age-ms-sets-truncated');
+    expect(check?.status).toBe('WARNING');
+    expect(check?.details?.untestable).toBe(true);
+  });
+
+  test('a quiet server leaves the row untestable', async () => {
+    const checks = await checksFor(poll(), CONFORMANT);
+    const check = checks.get('sep-3415-max-age-ms-sets-truncated');
+    expect(check?.status).toBe('WARNING');
+    expect(check?.details?.untestable).toBe(true);
+  });
+});
+
 describe('events/poll cursor lifecycle', () => {
   test('a quiet poll that drops the cursor fails advancement', async () => {
     const ok = await checksFor(poll(), CONFORMANT);

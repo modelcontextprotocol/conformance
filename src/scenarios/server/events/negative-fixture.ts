@@ -563,6 +563,8 @@ export interface EventsFixtureOptions {
   pollResponses?: PollAnswer[];
   /** Overrides keyed by the polled event name, taking priority over the queue. */
   pollByName?: Record<string, PollAnswer>;
+  /** Answer each poll from its params; `undefined` falls through to the queue. */
+  pollFn?: (params: Record<string, unknown>) => PollAnswer | undefined;
   /** Error code for a poll naming an event type the fixture does not serve. */
   unknownNameCode?: number;
   /** Error code for a poll whose arguments violate `inputSchema`. */
@@ -1210,6 +1212,7 @@ export async function startEventsFixture(
 
       const byName = opts.pollByName?.[name];
       const chosen =
+        opts.pollFn?.(params) ??
         byName ??
         (queue.length > 1 ? queue.shift()! : (queue[0] ?? pollResult()));
 
