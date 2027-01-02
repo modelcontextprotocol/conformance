@@ -339,6 +339,27 @@ describe.concurrent('the heartbeat', () => {
     expect(check?.errorMessage).toContain('granted `heartbeatMs` of 200');
   });
 
+  test('no heartbeat on a stream never quiet for a full grant is untestable', async () => {
+    // Events every 50ms against a 200ms grant: the server never owed a heartbeat.
+    const checks = await pushChecks(
+      pushFixture({ heartbeatMs: 0, grantHeartbeatMs: 200, eventEveryMs: 50 })
+    );
+    const check = checks.get('sep-3415-stream-heartbeat-required');
+    expect(check?.status).toBe('FAILURE');
+    expect(check?.details?.untestable).toBe(true);
+    expect(check?.errorMessage).toContain('never quiet');
+  });
+
+  test('no heartbeat when events arrive slower than the grant still fails', async () => {
+    const checks = await pushChecks(
+      pushFixture({ heartbeatMs: 0, grantHeartbeatMs: 200, eventEveryMs: 400 })
+    );
+    const check = checks.get('sep-3415-stream-heartbeat-required');
+    expect(check?.status).toBe('FAILURE');
+    expect(check?.details?.untestable).toBeUndefined();
+    expect(check?.errorMessage).toContain('granted `heartbeatMs` of 200');
+  });
+
   test('a truncation active without the grant fails the grant row', async () => {
     const checks = await pushChecks(
       pushFixture({ grantFirstActiveOnly: true, gapAfterMs: 300 })

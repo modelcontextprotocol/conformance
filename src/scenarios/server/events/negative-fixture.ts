@@ -104,6 +104,8 @@ export interface StreamBehaviour {
   sseComments?: boolean;
   /** Deliver an event this long after the stream opens. 0 sends none. */
   eventAfterMs?: number;
+  /** Deliver an event at this cadence for as long as the stream is open. */
+  eventEveryMs?: number;
   /** Fields merged into the delivered event's params. */
   eventParams?: Record<string, unknown>;
   /** Ride a non-`notifications/events/*` notification on the stream. */
@@ -1676,6 +1678,18 @@ function openStream(
         ...(behaviour.eventParams ?? {})
       })
     );
+  }
+
+  if (behaviour.eventEveryMs) {
+    const every = setInterval(
+      () =>
+        notify('notifications/events/event', {
+          ...occurrence({ name }),
+          ...(behaviour.eventParams ?? {})
+        }),
+      behaviour.eventEveryMs
+    );
+    timers.push(every);
   }
 
   if (behaviour.foreignNotification) {

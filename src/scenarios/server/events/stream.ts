@@ -62,6 +62,8 @@ export interface StreamSession {
   ): Promise<StreamNotification | undefined>;
   /** Resolve after `ms`, or earlier if the stream closes. */
   settle(ms: number): Promise<void>;
+  /** Milliseconds since the stream was opened, on the same clock as `atMs`. */
+  elapsedMs(): number;
   /** Abort the request stream, which is the client-side cancel on HTTP. */
   cancel(): Promise<void>;
 }
@@ -187,6 +189,9 @@ export async function openEventStream(
       while (state.open && Date.now() < deadline) {
         await sleep(Math.min(100, Math.max(1, deadline - Date.now())));
       }
+    },
+    elapsedMs() {
+      return Date.now() - openedAt;
     },
     async cancel() {
       controller.abort();

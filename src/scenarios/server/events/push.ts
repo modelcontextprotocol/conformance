@@ -918,6 +918,19 @@ export class EventsPushScenario implements ClientScenario {
     // silent server from a slow one, so it reports the missing prerequisite
     // rather than failing a server that may be conformant.
     const windowCoversCadence = grant ? watchMs > grant : watchMs > 30000;
+    // A heartbeat is owed only after a full granted interval with nothing
+    // else on the stream, so a server whose events kept arriving faster than
+    // its grant never owed one. The quietest stretch runs to the end of the
+    // watch. Without a grant the window barely clears the 30s default, too
+    // close to measure, so that case keeps the window rule above.
+    const from = active?.atMs ?? 0;
+    const marks = [
+      from,
+      ...session.notifications.filter((n) => n.atMs > from).map((n) => n.atMs),
+      session.elapsedMs()
+    ];
+    const quietestMs = Math.max(...marks.slice(1).map((m, i) => m - marks[i]));
+    const neverOwed = grant !== undefined && quietestMs <= grant;
     out.push(
       beats.length > 0
         ? eventsCheck(
@@ -926,29 +939,37 @@ export class EventsPushScenario implements ClientScenario {
             'SUCCESS',
             { details: { beats: beats.length, windowMs: watchMs } }
           )
-        : windowCoversCadence
-          ? eventsCheck(
-              'sep-3415-stream-heartbeat-required',
-              'The server MUST send periodic keepalive messages on the push stream so the client can distinguish "nothing to send" from "connection is dead."',
-              'FAILURE',
-              {
-                errorMessage: grant
-                  ? `No \`${EVENTS_HEARTBEAT_NOTIFICATION}\` arrived in ${watchMs}ms, against a granted \`heartbeatMs\` of ${grant}.`
-                  : `No \`${EVENTS_HEARTBEAT_NOTIFICATION}\` arrived in ${watchMs}ms, which outlasts the 30s default the document recommends.`,
-                details: {
-                  windowMs: watchMs,
-                  grantMs: grant,
-                  sawSseComments: session.sseComments.length
-                }
-              }
-            )
-          : untestableCheck(
+        : windowCoversCadence && neverOwed
+          ? untestableCheck(
               'sep-3415-stream-heartbeat-required',
               'sep-3415-stream-heartbeat-required',
               'The server MUST send periodic keepalive messages on the push stream.',
-              `No heartbeat arrived, but the server granted no \`heartbeatMs\`, the watch window was ${watchMs}ms, and the document recommends a 30s default, so a conformant server could look identical. Re-run with EVENTS_PUSH_WATCH_MS above 30000.`,
+              `No heartbeat arrived, but the stream was never quiet for the granted \`heartbeatMs\` of ${grant} (its longest silence was ${quietestMs}ms), so none was owed. Point the scenario at an event type that stays quiet.`,
               [EVENTS_SPEC_REF]
             )
+          : windowCoversCadence
+            ? eventsCheck(
+                'sep-3415-stream-heartbeat-required',
+                'The server MUST send periodic keepalive messages on the push stream so the client can distinguish "nothing to send" from "connection is dead."',
+                'FAILURE',
+                {
+                  errorMessage: grant
+                    ? `No \`${EVENTS_HEARTBEAT_NOTIFICATION}\` arrived in ${watchMs}ms, against a granted \`heartbeatMs\` of ${grant}.`
+                    : `No \`${EVENTS_HEARTBEAT_NOTIFICATION}\` arrived in ${watchMs}ms, which outlasts the 30s default the document recommends.`,
+                  details: {
+                    windowMs: watchMs,
+                    grantMs: grant,
+                    sawSseComments: session.sseComments.length
+                  }
+                }
+              )
+            : untestableCheck(
+                'sep-3415-stream-heartbeat-required',
+                'sep-3415-stream-heartbeat-required',
+                'The server MUST send periodic keepalive messages on the push stream.',
+                `No heartbeat arrived, but the server granted no \`heartbeatMs\`, the watch window was ${watchMs}ms, and the document recommends a 30s default, so a conformant server could look identical. Re-run with EVENTS_PUSH_WATCH_MS above 30000.`,
+                [EVENTS_SPEC_REF]
+              )
     );
 
     // Every `active` carries the grant: the confirmation, and a fresh one
