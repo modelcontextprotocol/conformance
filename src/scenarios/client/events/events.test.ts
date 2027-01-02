@@ -70,7 +70,7 @@ describe.concurrent('events client scenarios', () => {
     (
       [
         ['events-client-poll', 10],
-        ['events-client-push', 3],
+        ['events-client-push', 5],
         ['events-client-webhook', 3],
         ['events-client-no-extension', 1]
       ] as const
@@ -154,6 +154,16 @@ describe.concurrent('events client scenarios', () => {
         'sep-3415-client-null-cursor-not-replayed',
         'sep-3415-client-stream-reconnect-with-cursor'
       ]
+    ],
+    [
+      'dropsStreamOnError',
+      'events-client-push',
+      ['sep-3415-client-stream-survives-error']
+    ],
+    [
+      'reopensAfterTerminated',
+      'events-client-push',
+      ['sep-3415-client-no-reopen-after-terminated']
     ],
     [
       'ignoresExtensionGate',

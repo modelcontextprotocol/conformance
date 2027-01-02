@@ -13,15 +13,25 @@
  * default request timeout to events/stream" needs a window longer than any
  * client's default timeout, and stays excluded in sep-3415.yaml for now
  * (modelcontextprotocol/conformance#540).
+ *
+ * Two more types grade what a client does with the control notifications
+ * (modelcontextprotocol/conformance#636). One stream sends
+ * `notifications/events/error` and then an event: the error is recoverable,
+ * so the client keeps that stream. The other sends
+ * `notifications/events/terminated` and closes: the subscription is gone, so
+ * the client does not open it again. Neither of these streams goes silent.
  */
 
 import http from 'http';
 import { ConformanceCheck } from '../../../types.js';
 import {
   EVENTS_ACTIVE_NOTIFICATION,
+  EVENTS_ERROR_NOTIFICATION,
   EVENTS_EVENT_NOTIFICATION,
+  EVENTS_FORBIDDEN,
   EVENTS_HEARTBEAT_NOTIFICATION,
   EVENTS_STREAM_METHOD,
+  EVENTS_TERMINATED_NOTIFICATION,
   SUBSCRIPTION_ID_META
 } from '../../server/events/helpers.js';
 import {
@@ -30,8 +40,14 @@ import {
   REPLAY_TYPE,
   clientUntestable,
   cursorOf,
+  descriptor,
   graded
 } from './helpers.js';
+
+/** Its first stream reports a recoverable `error`, then delivers an event. */
+const ERROR_TYPE = 'conformance.errors';
+/** Its first stream sends `terminated` and closes. */
+const TERMINATED_TYPE = 'conformance.terminated';
 
 const HEARTBEAT_MS = 500;
 const HEARTBEATS_BEFORE_SILENCE = 4;
@@ -59,6 +75,13 @@ export class EventsClientPushScenario extends EventsClientScenarioBase {
     return super.stop();
   }
 
+  protected extraDescriptors(): object[] {
+    return [
+      descriptor(ERROR_TYPE, 'push'),
+      descriptor(TERMINATED_TYPE, 'push')
+    ];
+  }
+
   protected handleEvents(
     _req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -83,6 +106,28 @@ export class EventsClientPushScenario extends EventsClientScenarioBase {
         _meta: meta
       }
     });
+    if (first && name === TERMINATED_TYPE) {
+      send({
+        jsonrpc: '2.0',
+        method: EVENTS_TERMINATED_NOTIFICATION,
+        params: {
+          error: { code: EVENTS_FORBIDDEN, message: 'Forbidden' },
+          _meta: meta
+        }
+      });
+      res.end();
+      return true;
+    }
+    if (first && name === ERROR_TYPE) {
+      send({
+        jsonrpc: '2.0',
+        method: EVENTS_ERROR_NOTIFICATION,
+        params: {
+          error: { code: -32603, message: 'upstream fetch failed' },
+          _meta: meta
+        }
+      });
+    }
     send({
       jsonrpc: '2.0',
       method: EVENTS_EVENT_NOTIFICATION,
@@ -96,8 +141,9 @@ export class EventsClientPushScenario extends EventsClientScenarioBase {
       }
     });
 
+    const goesSilent = first && name !== ERROR_TYPE && name !== TERMINATED_TYPE;
     const timer = setInterval(() => {
-      if (first && n >= HEARTBEATS_BEFORE_SILENCE) {
+      if (goesSilent && n >= HEARTBEATS_BEFORE_SILENCE) {
         clearInterval(timer);
         this.timers.delete(timer);
         return;
@@ -185,8 +231,52 @@ export class EventsClientPushScenario extends EventsClientScenarioBase {
           )
     );
 
+    checks.push(
+      this.oneStreamCheck(
+        'sep-3415-client-stream-survives-error',
+        '`notifications/events/error` reports a recoverable failure, such as a single failed upstream fetch. The subscription stays active, and the server retries and resumes.',
+        ERROR_TYPE,
+        `\`${EVENTS_ERROR_NOTIFICATION}\``
+      ),
+      this.oneStreamCheck(
+        'sep-3415-client-no-reopen-after-terminated',
+        'The client SDK SHOULD remove the subscription and notify the application.',
+        TERMINATED_TYPE,
+        `\`${EVENTS_TERMINATED_NOTIFICATION}\` (${EVENTS_FORBIDDEN} Forbidden)`
+      )
+    );
+
     checks.push(this.mcpNameSetCheck());
 
     return checks;
+  }
+
+  /**
+   * The client kept to the one stream it opened for `name`: after `what`
+   * there was nothing to reconnect for.
+   */
+  private oneStreamCheck(
+    id: string,
+    description: string,
+    name: string,
+    what: string
+  ): ConformanceCheck {
+    const streams = this.requestsFor(EVENTS_STREAM_METHOD, name);
+    if (streams.length === 0) {
+      return clientUntestable(
+        id,
+        description,
+        `the client never opened a stream for ${name}`,
+        'WARNING'
+      );
+    }
+    return graded(
+      id,
+      description,
+      streams.length === 1,
+      'WARNING',
+      `After ${what} on its stream for ${name}, the client opened ${streams.length - 1} more \`${EVENTS_STREAM_METHOD}\` request(s) for it.`,
+      { streams: streams.length }
+    );
   }
 }

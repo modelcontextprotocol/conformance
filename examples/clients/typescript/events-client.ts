@@ -47,6 +47,16 @@ export interface EventsClientOptions {
   /** When false, never reconnect a silent push stream. */
   reconnectDeadStream: boolean;
   /**
+   * After `notifications/events/terminated`, drop the subscription. When
+   * false, the stream's end reads as a dropped connection and is reopened.
+   */
+  stopOnTerminated: boolean;
+  /**
+   * `notifications/events/error` is recoverable and the subscription stays
+   * active. When false, the client hangs up and opens a new stream.
+   */
+  keepStreamOnError: boolean;
+  /**
    * On 2026-07-28, set `Mcp-Name` to `params.name` on events/poll,
    * events/stream, events/subscribe and events/unsubscribe (SEP-3415, Routing
    * Headers).
@@ -68,6 +78,8 @@ export const CONFORMANT: EventsClientOptions = {
   listenForListChanged: true,
   refreshBeforeExpiry: true,
   reconnectDeadStream: true,
+  stopOnTerminated: true,
+  keepStreamOnError: true,
   sendMcpName: true,
   encodeMcpName: true
 };
@@ -376,7 +388,8 @@ export async function pollLoop(s: Session, name: string): Promise<void> {
 export async function pushLoop(s: Session, name: string): Promise<void> {
   const { rpc, opts, stop } = s;
   let cursor: string | null = null;
-  while (!stop.aborted) {
+  let terminated = false;
+  while (!stop.aborted && !terminated) {
     const conn = new AbortController();
     const onStop = () => conn.abort();
     stop.addEventListener('abort', onStop, { once: true });
@@ -398,6 +411,17 @@ export async function pushLoop(s: Session, name: string): Promise<void> {
           const now = Date.now();
           if (!m.method?.startsWith('notifications/events/')) return;
           lastFrameAt = now;
+          if (m.method === 'notifications/events/terminated') {
+            terminated = opts.stopOnTerminated;
+            return;
+          }
+          if (
+            m.method === 'notifications/events/error' &&
+            !opts.keepStreamOnError
+          ) {
+            conn.abort();
+            return;
+          }
           // Heartbeats are the liveness signal, so the cadence is measured
           // between them only; an event can land right after `active`.
           if (m.method === 'notifications/events/heartbeat') {
@@ -423,6 +447,7 @@ export async function pushLoop(s: Session, name: string): Promise<void> {
       clearInterval(watchdog);
       stop.removeEventListener('abort', onStop);
     }
+    if (terminated) return;
     if (!opts.reconnectDeadStream)
       await sleep(Number.MAX_SAFE_INTEGER / 2, stop);
   }
