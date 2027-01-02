@@ -1403,14 +1403,13 @@ export class EventsPollScenario implements ClientScenario {
         descriptorName(d) !== undefined && !deliveryModes(d).includes('poll')
     );
     if (!nonPoll) {
-      return untestableCheck(
-        id,
-        id,
-        description,
-        'Every event type the server offers advertises `poll` delivery, so there is no event type to probe the unsupported-mode path with.',
-        [EVENTS_SPEC_REF],
-        'FAILURE'
-      );
+      // No mode is mandatory, so a server whose types all offer poll is
+      // conformant and gives this row nothing to probe: not applicable,
+      // rather than a missing prerequisite.
+      return eventsCheck(id, description, 'SKIPPED', {
+        errorMessage:
+          'Every event type the server offers advertises `poll` delivery, so there is no event type to probe the unsupported-mode path with. Poll is optional per event type.'
+      });
     }
 
     const name = descriptorName(nonPoll)!;

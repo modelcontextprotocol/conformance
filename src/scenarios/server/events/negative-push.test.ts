@@ -122,15 +122,34 @@ describe.concurrent('events/stream opening', () => {
     }
   });
 
-  test('a server with no push-capable type reports every row untestable', async () => {
+  test('a server with no push-capable type skips the push rows and still grades the unsupported-mode row', async () => {
     const checks = await pushChecks({
       capability: { listChanged: true },
       descriptors: [descriptor()]
     });
     const check = checks.get('sep-3415-stream-implemented');
-    expect(check?.status).toBe('FAILURE');
+    expect(check?.status).toBe('SKIPPED');
     expect(check?.errorMessage).toContain('No event type advertises');
-    expect(check?.details?.untestable).toBe(true);
+    // Push is optional per event type, so no row is red for not offering it,
+    // the catalog rows included.
+    for (const c of checks.values()) {
+      expect(['SUCCESS', 'SKIPPED'], `${c.id}: ${c.errorMessage}`).toContain(
+        c.status
+      );
+    }
+    for (const id of [
+      'sep-3415-truncated-false-when-no-replay',
+      'sep-3415-removal-error-not-found',
+      'sep-3415-removal-error-schema-changed',
+      'sep-3415-removal-additive-no-terminate',
+      'sep-3415-removal-terminates-subscriptions'
+    ]) {
+      expect(checks.get(id)?.status, id).toBe('SKIPPED');
+    }
+    expect(checks.get('sep-3415-stream-mode-unsupported')?.status).toBe(
+      'SUCCESS'
+    );
+    expect(new Set(checks.keys()).size).toBe(checks.size);
   });
 
   const ROW = 'sep-3415-stream-mode-unsupported';

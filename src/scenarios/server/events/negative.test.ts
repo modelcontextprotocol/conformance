@@ -529,11 +529,11 @@ describe('events/poll error contract', () => {
     expect(ok.get('sep-3415-poll-mode-unsupported')?.status).toBe('SUCCESS');
   });
 
-  test('every type offering poll reports the unsupported-mode check untestable', async () => {
+  test('every type offering poll skips the unsupported-mode check', async () => {
     const checks = await checksFor(poll(), CONFORMANT);
     const check = checks.get('sep-3415-poll-mode-unsupported');
-    expect(check?.status).toBe('FAILURE');
-    expect(check?.errorMessage).toContain('Not testable');
+    expect(check?.status).toBe('SKIPPED');
+    expect(check?.errorMessage).toContain('Every event type');
   });
 });
 

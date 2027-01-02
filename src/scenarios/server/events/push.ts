@@ -239,14 +239,32 @@ function untestableAll(
   );
 }
 
+const PUSH_ROW_IDS = [
+  ...STREAM_IDS,
+  ...ERROR_IDS,
+  ...MCP_NAME_IDS,
+  ...MCP_PARAM_IDS,
+  NO_REPLAY_ID
+] as const;
+
 function skipAll(reason: string): ConformanceCheck[] {
-  return [
-    ...STREAM_IDS,
-    ...ERROR_IDS,
-    ...MCP_NAME_IDS,
-    ...MCP_PARAM_IDS,
-    NO_REPLAY_ID
-  ].map((id) => eventsCheck(id, id, 'SKIPPED', { errorMessage: reason }));
+  return PUSH_ROW_IDS.map((id) =>
+    eventsCheck(id, id, 'SKIPPED', { errorMessage: reason })
+  );
+}
+
+/**
+ * The push rows a server cannot exercise because none of its event types
+ * offers push, as SKIPPED. `delivery` is "any non-empty subset" of the three
+ * modes and "No mode is mandatory", so such a server is conformant and the
+ * rows do not apply to it: the optional-capability case SKIPPED is reserved
+ * for, not a missing prerequisite (#248). `stream-mode-unsupported` is left
+ * out, since a type that declines push is exactly what it probes.
+ */
+function skipNoPush(reason: string): ConformanceCheck[] {
+  return [...PUSH_ROW_IDS]
+    .filter((id) => id !== 'sep-3415-stream-mode-unsupported')
+    .map((id) => eventsCheck(id, id, 'SKIPPED', { errorMessage: reason }));
 }
 
 export class EventsPushScenario implements ClientScenario {
@@ -288,7 +306,12 @@ export class EventsPushScenario implements ClientScenario {
 
   private async runUnguarded(ctx: RunContext): Promise<ConformanceCheck[]> {
     const checks = await this.runStreams(ctx);
-    if (checks.length > 0 && checks.every((c) => c.status === 'SKIPPED')) {
+    if (
+      checks.length > 0 &&
+      checks
+        .filter((c) => c.id !== 'sep-3415-stream-mode-unsupported')
+        .every((c) => c.status === 'SKIPPED')
+    ) {
       for (const id of CATALOG_IDS) {
         checks.push(
           eventsCheck(id, id, 'SKIPPED', {
@@ -341,9 +364,21 @@ export class EventsPushScenario implements ClientScenario {
 
       const target = firstSupporting(listed.descriptors, 'push');
       const name = target ? descriptorName(target) : undefined;
-      if (!target || !name) {
+      if (!target && listed.descriptors.length > 0) {
         // A server whose types decline push is exactly where the
-        // unsupported-mode row has something to grade.
+        // unsupported-mode row has something to grade. The push rows
+        // themselves do not apply to it, so they are skipped rather than
+        // failed. runUnguarded skips the catalog rows on the same
+        // condition: every other row is SKIPPED.
+        return dedupe([
+          await this.unsupportedModeCheck(ctx, listed.descriptors),
+          ...skipNoPush(
+            'No event type advertises `push` delivery, so `events/stream` does not apply to this server. Push is optional per event type (`delivery` is any non-empty subset of the modes, and no mode is mandatory).'
+          )
+        ]);
+      }
+      if (!target || !name) {
+        // An empty catalog, or a push type without a name.
         return dedupe([
           await this.unsupportedModeCheck(ctx, listed.descriptors),
           ...untestableAll(
