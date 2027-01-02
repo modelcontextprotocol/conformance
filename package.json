@@ -54,10 +54,12 @@
     "@octokit/rest": "^22.0.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
+    "asn1js": "^4.1.0",
     "commander": "^14.0.2",
     "eventsource-parser": "^3.0.8",
     "express": "^5.1.0",
     "jose": "^6.1.2",
+    "pkijs": "^4.0.1",
     "undici": "^7.25.0",
     "yaml": "^2.8.2",
     "zod": "^4.3.6"
