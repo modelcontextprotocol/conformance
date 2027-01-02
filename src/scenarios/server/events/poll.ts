@@ -921,13 +921,6 @@ export class EventsPollScenario implements ClientScenario {
   }
 
   /**
-   * The `EventOccurrence` field contract.
-   *
-   * Only gradeable against a response that actually carried an event. A quiet
-   * fixture reports the whole group as untestable rather than passing an empty
-   * array through seven shape checks, which would read as green.
-   */
-  /**
    * Replay from `cursor` with a 1ms `maxAgeMs`, given events already seen
    * after it. Those events are older than the floor, so it has advanced past
    * the cursor.
@@ -1048,6 +1041,13 @@ export class EventsPollScenario implements ClientScenario {
     return last;
   }
 
+  /**
+   * The `EventOccurrence` field contract.
+   *
+   * Only gradeable against a response that actually carried an event. A quiet
+   * fixture reports the whole group as untestable rather than passing an empty
+   * array through seven shape checks, which would read as green.
+   */
   private occurrenceChecks(
     r: EventsPollResult,
     descriptor: EventDescriptor
