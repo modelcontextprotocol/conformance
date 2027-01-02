@@ -9,7 +9,7 @@
  *
  * Node parses certificates but cannot create them, so pkijs builds and signs
  * them over WebCrypto. Only the fields a TLS client checks are set: the CA
- * flag on the CA, and the IP and DNS names on the leaf.
+ * flag on the CA, and the IP and DNS names and serverAuth usage on the leaf.
  */
 
 import { createPrivateKey, randomBytes } from 'node:crypto';
@@ -212,6 +212,16 @@ export async function issueLeaf(ca: PemPair): Promise<PemPair> {
               })
             : new pkijs.GeneralName({ type: 2, value: host })
         )
+      })
+        .toSchema()
+        .toBER(false)
+    }),
+    // serverAuth: rustls-webpki refuses a TLS server certificate without it.
+    new pkijs.Extension({
+      extnID: '2.5.29.37',
+      critical: false,
+      extnValue: new pkijs.ExtKeyUsage({
+        keyPurposes: ['1.3.6.1.5.5.7.3.1']
       })
         .toSchema()
         .toBER(false)

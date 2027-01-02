@@ -47,6 +47,13 @@ describe('receiver certificates', () => {
     expect(leafCert.verify(caCert.publicKey)).toBe(true);
   });
 
+  test('the leaf is marked for server authentication', async () => {
+    // rustls-webpki (rmcp, and any reqwest client on rustls) refuses a server
+    // certificate without the serverAuth extended key usage (EkuError).
+    const leaf = new X509Certificate((await issueLeaf(await createCa())).cert);
+    expect(leaf.keyUsage).toContain('1.3.6.1.5.5.7.3.1');
+  });
+
   test('a client that trusts the CA completes the handshake', async () => {
     const ca = await createCa();
     expect(await fetchWith(await issueLeaf(ca), ca.cert)).toBe('ok');
