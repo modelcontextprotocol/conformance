@@ -511,6 +511,26 @@ export function firstSupporting(
 }
 
 /**
+ * A second type offering `mode`, other than `used`, for one-shot probes that
+ * must not touch the scenario's own target. Unannotated types first, for the
+ * same reason as {@link firstSupporting}.
+ */
+export function spareSupporting(
+  descriptors: EventDescriptor[],
+  mode: DeliveryMode,
+  used: string
+): string | undefined {
+  const others = descriptors.filter((d) => {
+    const name = descriptorName(d);
+    return !!name && name !== used && deliveryModes(d).includes(mode);
+  });
+  const chosen =
+    others.find((d) => Object.keys(headerAnnotations(d)).length === 0) ??
+    others[0];
+  return chosen ? descriptorName(chosen) : undefined;
+}
+
+/**
  * The `x-mcp-header` annotations on a descriptor's `inputSchema` properties,
  * as `{ property: headerSuffix }`. The header is `Mcp-Param-{headerSuffix}`.
  */

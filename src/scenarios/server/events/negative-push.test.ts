@@ -748,3 +748,31 @@ describe.concurrent('the Mcp-Name routing header', () => {
     }
   });
 });
+
+describe('the spare type a one-shot push probe uses', () => {
+  const annotated = descriptor({
+    name: 'push.regional',
+    delivery: ['push'],
+    inputSchema: {
+      type: 'object',
+      properties: { region: { type: 'string', 'x-mcp-header': 'Region' } }
+    }
+  });
+  const plain = descriptor({ name: 'push.plain', delivery: ['push'] });
+  const target = descriptor({ name: 'push.event', delivery: ['push'] });
+
+  test('skips an x-mcp-header type listed first when a plain one is on offer', async () => {
+    const { spareSupporting } = await import('./helpers');
+    expect(
+      spareSupporting([target, annotated, plain], 'push', 'push.event')
+    ).toBe('push.plain');
+  });
+
+  test('falls back to the annotated type when it is the only other one', async () => {
+    const { spareSupporting } = await import('./helpers');
+    expect(spareSupporting([target, annotated], 'push', 'push.event')).toBe(
+      'push.regional'
+    );
+    expect(spareSupporting([target], 'push', 'push.event')).toBeUndefined();
+  });
+});

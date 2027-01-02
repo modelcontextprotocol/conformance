@@ -69,6 +69,7 @@ import {
   eventsCheck,
   eventsListAll,
   firstSupporting,
+  spareSupporting,
   isIso8601,
   isObject,
   isValidCursor,
@@ -1159,10 +1160,7 @@ export class EventsPushScenario implements ClientScenario {
       );
     }
 
-    const spare = descriptors
-      .filter((d) => deliveryModes(d).includes('push'))
-      .map((d) => descriptorName(d))
-      .find((n): n is string => !!n && n !== usedName);
+    const spare = spareSupporting(descriptors, 'push', usedName);
     if (!spare) {
       return untestableHere(
         `Terminating an event type is one-shot for the life of the fixture, and \`${usedName}\` is the only push-capable type on offer, so terminating it would break every scenario after this one. Needs a second push-capable type the run does not otherwise depend on.`
